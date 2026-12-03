@@ -11,6 +11,7 @@ import argparse
 import ipaddress
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -22,6 +23,177 @@ from typing import Any
 GEOIP_BATCH_URL = (
     "http://ip-api.com/batch?fields=status,query,country,countryCode,city,isp,org,as"
 )
+
+BUILTIN_PFSENSE_RULE_TRACKERS: dict[str, str] = {
+    "11000": "Block bogon networks (WAN)",
+    "12000": "Block private networks (WAN)",
+    "1000000101": "Built-in IPv4 scrub/invalid block",
+    "1000000102": "Built-in IPv4 block rule",
+    "1000000103": "Default deny IPv4",
+    "1000000104": "Default deny IPv4 (egress)",
+    "1000000105": "Default deny IPv6",
+    "1000000106": "Default deny IPv6 (egress)",
+}
+
+KNOWN_OUI_VENDORS: dict[str, str] = {
+    "02:42": "Docker Container",
+    "52:54:00": "QEMU/KVM",
+    "bc:24:11": "Proxmox VE",
+    "00:50:56": "VMware",
+    "00:0c:29": "VMware",
+    "00:1c:14": "VMware",
+    "08:00:27": "VirtualBox",
+    "00:15:5d": "Microsoft Hyper-V",
+    "b8:27:eb": "Raspberry Pi",
+    "dc:a6:32": "Raspberry Pi",
+    "e4:5f:01": "Raspberry Pi",
+    "2c:cf:67": "Raspberry Pi",
+    "d8:3a:dd": "Raspberry Pi",
+    "24:5e:be": "QNAP",
+    "00:08:9b": "QNAP",
+    "00:11:32": "Synology",
+    "90:09:d0": "Synology",
+    "fc:ec:da": "Ubiquiti",
+    "78:45:58": "Ubiquiti",
+    "f4:e2:c6": "Ubiquiti",
+    "b4:fb:e4": "Ubiquiti",
+    "74:83:c2": "Ubiquiti",
+    "24:5a:4c": "Ubiquiti",
+    "80:2a:a8": "Ubiquiti",
+    "c8:0e:14": "AVM Fritz!Box",
+    "e0:28:6d": "AVM Fritz!Box",
+    "3c:a6:2f": "AVM Fritz!Box",
+    "9c:c7:a6": "AVM Fritz!Box",
+    "00:1b:21": "Intel",
+    "a0:36:9f": "Intel",
+    "08:91:a3": "Amazon",
+    "fc:65:de": "Amazon",
+    "44:65:0d": "Amazon",
+    "68:54:fd": "Amazon",
+    "00:a0:de": "Yamaha",
+    "d4:8a:fc": "Espressif (IoT)",
+    "e4:65:b8": "Espressif (IoT)",
+    "34:cd:b0": "Espressif (IoT)",
+    "ac:15:18": "Espressif (IoT)",
+    "d8:1f:12": "Tuya / Smart Home",
+    "00:17:88": "Philips Hue",
+    "ec:b5:fa": "Philips Hue",
+    "00:0e:58": "Sonos",
+    "b8:e9:37": "Sonos",
+    "94:9f:3e": "Sonos",
+    "e8:db:84": "Shelly / Espressif",
+    "cc:50:e3": "Espressif (IoT)",
+}
+
+_MAC_CLEAN_RE = re.compile(r"^[0-9a-f]{12}$")
+
+
+def format_rule_tracker(tracker: str | None) -> str:
+    """Format a pfSense `rule_tracker` ID with its built-in description when recognized."""
+    cleaned = (tracker or "").strip()
+    if not cleaned:
+        return ""
+    desc = BUILTIN_PFSENSE_RULE_TRACKERS.get(cleaned, "")
+    return f"{cleaned} ({desc})" if desc else cleaned
+
+
+def lookup_mac_vendor(mac: str | None) -> str:
+    """Resolve an offline OUI vendor label or flag Locally Administered (randomized) MACs."""
+    if not mac:
+        return ""
+    hex_only = re.sub(r"[:.\-\s]", "", mac.strip().lower())
+    if not _MAC_CLEAN_RE.match(hex_only):
+        return ""
+
+    octets = [hex_only[i : i + 2] for i in range(0, 12, 2)]
+    prefix_3 = ":".join(octets[:3])
+    if prefix_3 in KNOWN_OUI_VENDORS:
+        return KNOWN_OUI_VENDORS[prefix_3]
+
+    prefix_2 = ":".join(octets[:2])
+    if prefix_2 in KNOWN_OUI_VENDORS:
+        return KNOWN_OUI_VENDORS[prefix_2]
+
+    first_byte = int(octets[0], 16)
+    if (first_byte & 0x02) and not (first_byte & 0x01):
+        return "Randomized / Private MAC (LAA)"
+    return ""
+
+
+def parse_interface_context(
+    raw: str | None,
+) -> dict[str, tuple[str, ipaddress.IPv4Network | ipaddress.IPv6Network | None]]:
+    """Parse `PFSENSE_INTERFACE_CONTEXT` (`iface:Label[:CIDR]`) using stdlib only."""
+    if not raw or not raw.strip():
+        return {}
+    roles: dict[str, tuple[str, ipaddress.IPv4Network | ipaddress.IPv6Network | None]] = {}
+    for token in re.split(r"[,;\n]+", raw):
+        entry = token.strip()
+        if not entry:
+            continue
+        parts = entry.split(":", 2)
+        if len(parts) < 2:
+            continue
+        iface = parts[0].strip().lower()
+        label = parts[1].strip()
+        cidr_raw = parts[2].strip() if len(parts) == 3 else ""
+        if not iface or not label:
+            continue
+        net: ipaddress.IPv4Network | ipaddress.IPv6Network | None = None
+        display = f"{iface} ({label})"
+        if cidr_raw:
+            try:
+                net = ipaddress.ip_network(cidr_raw, strict=False)
+                display = f"{iface} ({label} · {net})"
+            except ValueError:
+                net = None
+        roles[iface] = (display, net)
+    return roles
+
+
+def is_ip_outside_subnet(
+    ip_str: str | None,
+    network: ipaddress.IPv4Network | ipaddress.IPv6Network | None,
+) -> bool:
+    """Return True if `ip_str` is a valid IP of the same family outside `network`."""
+    if not ip_str or network is None:
+        return False
+    try:
+        addr = ipaddress.ip_address(ip_str.strip())
+    except ValueError:
+        return False
+    if addr.version != network.version:
+        return False
+    return addr not in network
+
+
+def _parse_gateway_set(raw: str | None) -> set[str]:
+    if not raw:
+        return set()
+    return {item.strip() for item in raw.split(",") if item.strip()}
+
+
+def _build_dhcp_identities(records: list[dict[str, Any]]) -> dict[str, tuple[str, str, str]]:
+    """Extract latest `(hostname, mac, vendor)` per IP from `tier_0_dhcp_identity` records."""
+    identities: dict[str, tuple[str, str, str]] = {}
+    for r in records:
+        if r.get("security_tier") == "tier_0_dhcp_identity" and r.get("action") == "lease_ack":
+            ip_k = str(r.get("src_ip") or "").strip()
+            host_v = str(r.get("client_hostname") or "").strip()
+            mac_v = str(r.get("client_mac") or "").strip().lower()
+            if ip_k and ip_k not in identities and (host_v or mac_v):
+                identities[ip_k] = (host_v, mac_v, lookup_mac_vendor(mac_v))
+    return identities
+
+
+def _format_identity_label(identity: tuple[str, str, str] | None) -> str:
+    if not identity:
+        return ""
+    host_v, mac_v, vendor_v = identity
+    mac_part = f"{mac_v} · {vendor_v}" if (mac_v and vendor_v) else mac_v
+    if host_v and mac_part:
+        return f"{host_v} | {mac_part}"
+    return host_v or mac_part
 
 
 def resolve_geoip_batch(
@@ -145,54 +317,101 @@ def query_loki(
     return records
 
 
-def cmd_summary(loki_url: str, hours: int, enrich_geoip: bool = True) -> None:
-    """Print an aggregated security summary across all tiers for the requested window."""
-    records = query_loki(loki_url, '{app="pfsense"}', hours=hours, limit=4000)
+def cmd_summary(
+    loki_url: str,
+    hours: int,
+    enrich_geoip: bool = True,
+    interface_context: str = "",
+    gateway_ips: str = "",
+) -> None:
+    """Print an aggregated security summary using per-tier LogQL queries to avoid Tier 3 truncation."""
+    roles = parse_interface_context(interface_context)
+    gateways = _parse_gateway_set(gateway_ips)
 
-    tier1_flows: dict[str, int] = defaultdict(int)
-    tier2_events: dict[str, int] = defaultdict(int)
-    tier3_ips: dict[str, int] = defaultdict(int)
-    tier3_ports: dict[str, set[str]] = defaultdict(set)
-    dhcp_identities: dict[str, str] = {}
-    ai_reports: list[dict[str, Any]] = []
+    dhcp_records = query_loki(
+        loki_url, '{app="pfsense", security_tier="tier_0_dhcp_identity"}', hours=hours, limit=1000
+    )
+    tier1_records = query_loki(
+        loki_url,
+        '{app="pfsense", security_tier="tier_1_outbound_suspicious"}',
+        hours=hours,
+        limit=3000,
+    )
+    tier2_records = query_loki(
+        loki_url, '{app="pfsense", security_tier="tier_2_access_and_auth"}', hours=hours, limit=500
+    )
+    ai_records = query_loki(
+        loki_url, '{app="pfsense", security_tier="ai_report"}', hours=hours, limit=50
+    )
+    tier3_records = query_loki(
+        loki_url, '{app="pfsense", security_tier="tier_3_wan_blocked"}', hours=hours, limit=4000
+    )
 
-    for r in records:
-        if r.get("security_tier") == "tier_0_dhcp_identity" and r.get("action") == "lease_ack":
-            ip_k = str(r.get("src_ip") or "")
-            host_v = str(r.get("client_hostname") or "")
-            mac_v = str(r.get("client_mac") or "")
-            if ip_k and ip_k not in dhcp_identities and (host_v or mac_v):
-                dhcp_identities[ip_k] = f"{host_v} | {mac_v}" if (host_v and mac_v) else (host_v or mac_v)
+    dhcp_identities = _build_dhcp_identities(dhcp_records)
 
-    for r in records:
-        tier = r.get("security_tier")
+    tier1_groups: dict[tuple[str, str, str, str, str, str, str, str], dict[str, Any]] = {}
+    for r in tier1_records:
         hits = int(r.get("hit_count") or 1)
         src_ip = str(r.get("src_ip") or "unknown")
         dst_ip = str(r.get("dst_ip") or "unknown")
         dst_port = str(r.get("dst_port") or "0")
         proto = str(r.get("proto") or "unknown")
         sub_type = str(r.get("sub_type") or "unknown")
+        iface = str(r.get("interface") or "unknown").strip().lower()
+        direction = str(r.get("direction") or "unknown").strip().lower()
+        tracker = format_rule_tracker(str(r.get("rule_tracker") or ""))
+        src_port = str(r.get("src_port") or "0")
+        fw_host = str(r.get("host") or "").strip()
 
-        if tier == "tier_1_outbound_suspicious":
-            src_label = f"{src_ip} ({dhcp_identities[src_ip]})" if src_ip in dhcp_identities else src_ip
-            key = f"{src_label} -> {dst_ip}:{dst_port}/{proto} ({sub_type})"
-            tier1_flows[key] += hits
-        elif tier == "tier_2_access_and_auth":
-            key = f"{src_ip} [{sub_type}] port={dst_port}/{proto}"
-            tier2_events[key] += hits
-        elif tier == "tier_3_wan_blocked":
-            tier3_ips[src_ip] += hits
-            if dst_port != "0":
-                tier3_ports[src_ip].add(dst_port)
-        elif tier == "ai_report":
-            ai_reports.append(
-                {
-                    "timestamp": r.get("_timestamp_utc"),
-                    "severity": r.get("severity"),
-                    "title": r.get("title"),
-                    "summary": r.get("executive_summary"),
-                }
-            )
+        key = (src_ip, dst_ip, dst_port, proto, sub_type, iface, direction, tracker)
+        bucket = tier1_groups.get(key)
+        if bucket is None:
+            ident = dhcp_identities.get(src_ip)
+            id_label = _format_identity_label(ident)
+            src_label = f"{src_ip} ({id_label})" if id_label else src_ip
+            iface_info = roles.get(iface)
+            iface_label = iface_info[0] if iface_info else iface
+            expected_net = iface_info[1] if iface_info else None
+            outside_subnet = direction == "in" and is_ip_outside_subnet(src_ip, expected_net)
+            dst_is_gw = dst_ip in gateways or (bool(fw_host) and dst_ip == fw_host)
+
+            bucket = {
+                "flow": f"{src_label} -> {dst_ip}:{dst_port}/{proto} ({sub_type})",
+                "hits": 0,
+                "interface": iface,
+                "interface_label": iface_label,
+                "direction": direction,
+                "rule_tracker": tracker,
+                "src_ports": [],
+                "src_mac_vendor": ident[2] if ident else "",
+                "source_outside_interface_subnet": outside_subnet,
+                "dst_is_firewall_gateway": dst_is_gw,
+            }
+            tier1_groups[key] = bucket
+
+        bucket["hits"] += hits
+        if src_port != "0" and src_port not in bucket["src_ports"] and len(bucket["src_ports"]) < 5:
+            bucket["src_ports"].append(src_port)
+
+    tier2_events: dict[str, int] = defaultdict(int)
+    for r in tier2_records:
+        hits = int(r.get("hit_count") or 1)
+        src_ip = str(r.get("src_ip") or "unknown")
+        dst_port = str(r.get("dst_port") or "0")
+        proto = str(r.get("proto") or "unknown")
+        sub_type = str(r.get("sub_type") or "unknown")
+        iface = str(r.get("interface") or "unknown")
+        tier2_events[f"{src_ip} [{sub_type}] iface={iface} port={dst_port}/{proto}"] += hits
+
+    tier3_ips: dict[str, int] = defaultdict(int)
+    tier3_ports: dict[str, set[str]] = defaultdict(set)
+    for r in tier3_records:
+        hits = int(r.get("hit_count") or 1)
+        src_ip = str(r.get("src_ip") or "unknown")
+        dst_port = str(r.get("dst_port") or "0")
+        tier3_ips[src_ip] += hits
+        if dst_port != "0":
+            tier3_ports[src_ip].add(dst_port)
 
     sorted_tier3 = sorted(tier3_ips.items(), key=lambda x: x[1], reverse=True)[:15]
     geoip_map = (
@@ -214,19 +433,43 @@ def cmd_summary(loki_url: str, hours: int, enrich_geoip: bool = True) -> None:
         for ip, count in sorted_tier3
     ]
 
+    ai_reports = [
+        {
+            "timestamp": r.get("_timestamp_utc"),
+            "severity": r.get("severity"),
+            "title": r.get("title"),
+            "summary": r.get("executive_summary"),
+        }
+        for r in ai_records
+    ]
+
+    tier3_window = {
+        "from": tier3_records[-1].get("_timestamp_utc") if tier3_records else None,
+        "to": tier3_records[0].get("_timestamp_utc") if tier3_records else None,
+        "truncated_at_limit": len(tier3_records) >= 4000,
+    }
+
+    total_inspected = (
+        len(dhcp_records)
+        + len(tier1_records)
+        + len(tier2_records)
+        + len(ai_records)
+        + len(tier3_records)
+    )
+
     output = {
         "window_hours": hours,
-        "total_records_inspected": len(records),
-        "tier_1_suspicious_outbound": [
-            {"flow": k, "hits": v}
-            for k, v in sorted(tier1_flows.items(), key=lambda x: x[1], reverse=True)[:20]
-        ],
+        "total_records_inspected": total_inspected,
+        "tier_1_suspicious_outbound": sorted(
+            tier1_groups.values(), key=lambda x: x["hits"], reverse=True
+        )[:25],
         "tier_2_auth_and_allowed_wan": [
             {"event": k, "hits": v}
             for k, v in sorted(tier2_events.items(), key=lambda x: x[1], reverse=True)[:20]
         ],
+        "tier_3_window_covered_utc": tier3_window,
         "tier_3_top_wan_offenders": top_wan_attackers,
-        "recent_ai_reports": ai_reports[:5],
+        "recent_ai_reports": ai_reports[:10],
     }
     print(json.dumps(output, indent=2, ensure_ascii=False))
 
@@ -236,8 +479,13 @@ def cmd_inspect_ip(
     ip_address: str,
     hours: int,
     enrich_geoip: bool = True,
+    interface_context: str = "",
+    gateway_ips: str = "",
 ) -> None:
     """Inspect all firewall and authentication events involving a specific IP address."""
+    roles = parse_interface_context(interface_context)
+    gateways = _parse_gateway_set(gateway_ips)
+
     clean_ip = ip_address.strip()
     try:
         ipaddress.ip_address(clean_ip)
@@ -255,6 +503,11 @@ def cmd_inspect_ip(
     ports_targeted: set[str] = set()
     src_ports_seen: set[str] = set()
     tiers_seen: set[str] = set()
+    interfaces_seen: set[str] = set()
+    interface_labels_seen: set[str] = set()
+    rule_trackers_seen: set[str] = set()
+    outside_subnet_hits = 0
+    dst_gateway_hits = 0
     known_hostname = ""
     known_mac = ""
     dhcp_history: list[dict[str, Any]] = []
@@ -263,9 +516,11 @@ def cmd_inspect_ip(
     for r in records:
         tier_str = str(r.get("security_tier", "unknown"))
         tiers_seen.add(tier_str)
+        hits = int(r.get("hit_count") or 1)
+
         if tier_str == "tier_0_dhcp_identity":
             c_host = str(r.get("client_hostname") or "")
-            c_mac = str(r.get("client_mac") or "")
+            c_mac = str(r.get("client_mac") or "").lower()
             if not known_hostname and c_host:
                 known_hostname = c_host
             if not known_mac and c_mac:
@@ -277,9 +532,37 @@ def cmd_inspect_ip(
                         "action": r.get("action"),
                         "ip": r.get("src_ip"),
                         "mac": c_mac,
+                        "mac_vendor": lookup_mac_vendor(c_mac),
                         "hostname": c_host,
                     }
                 )
+
+        iface = str(r.get("interface") or "unknown").strip().lower()
+        direction = str(r.get("direction") or "unknown").strip().lower()
+        tracker = format_rule_tracker(str(r.get("rule_tracker") or ""))
+        tcp_flags = str(r.get("tcp_flags") or "")
+        src_ip_rec = str(r.get("src_ip") or "")
+        dst_ip_rec = str(r.get("dst_ip") or "")
+        fw_host = str(r.get("host") or "").strip()
+
+        if iface and iface != "unknown" and iface != "dhcp":
+            interfaces_seen.add(iface)
+            if iface in roles:
+                interface_labels_seen.add(roles[iface][0])
+        if tracker:
+            rule_trackers_seen.add(tracker)
+
+        if (
+            tier_str != "tier_0_dhcp_identity"
+            and direction == "in"
+            and iface in roles
+            and is_ip_outside_subnet(src_ip_rec, roles[iface][1])
+        ):
+            outside_subnet_hits += hits
+
+        if dst_ip_rec and (dst_ip_rec in gateways or (fw_host and dst_ip_rec == fw_host)):
+            dst_gateway_hits += hits
+
         src_port = str(r.get("src_port") or "0")
         dst_port = str(r.get("dst_port") or "0")
         proto = str(r.get("proto") or "unknown")
@@ -287,12 +570,17 @@ def cmd_inspect_ip(
             src_ports_seen.add(f"{src_port}/{proto}")
         if dst_port != "0":
             ports_targeted.add(f"{dst_port}/{proto}")
+
         if len(timeline) < 30:
             timeline.append(
                 {
                     "timestamp": r.get("_timestamp_utc"),
                     "tier": r.get("security_tier"),
                     "sub_type": r.get("sub_type"),
+                    "interface": iface,
+                    "direction": direction,
+                    "rule_tracker": tracker,
+                    "tcp_flags": tcp_flags,
                     "src_ip": r.get("src_ip"),
                     "src_port": src_port,
                     "dst_ip": r.get("dst_ip"),
@@ -308,11 +596,17 @@ def cmd_inspect_ip(
         "inspected_ip": ip_address,
         "known_hostname": known_hostname,
         "known_mac": known_mac,
+        "mac_vendor": lookup_mac_vendor(known_mac),
         "geoip": geoip_info,
         "window_hours": hours,
         "matching_log_entries": len(records),
         "total_packet_hits": total_hits,
         "security_tiers_triggered": sorted(tiers_seen),
+        "interfaces_involved": sorted(interfaces_seen),
+        "interface_labels_involved": sorted(interface_labels_seen),
+        "rule_trackers_involved": sorted(rule_trackers_seen),
+        "source_outside_interface_subnet_hits": outside_subnet_hits,
+        "dst_is_firewall_gateway_hits": dst_gateway_hits,
         "distinct_src_ports_involved": sorted(src_ports_seen)[:30],
         "distinct_ports_involved": sorted(ports_targeted)[:30],
         "dhcp_lease_history": dhcp_history,
@@ -321,15 +615,81 @@ def cmd_inspect_ip(
     print(json.dumps(output, indent=2, ensure_ascii=False))
 
 
-def cmd_outbound(loki_url: str, hours: int) -> None:
-    """List all Tier 1 suspicious outbound or lateral movement events."""
+def cmd_outbound(
+    loki_url: str,
+    hours: int,
+    interface_context: str = "",
+    gateway_ips: str = "",
+) -> None:
+    """List and group all Tier 1 suspicious outbound or lateral movement events."""
+    roles = parse_interface_context(interface_context)
+    gateways = _parse_gateway_set(gateway_ips)
+
+    dhcp_records = query_loki(
+        loki_url, '{app="pfsense", security_tier="tier_0_dhcp_identity"}', hours=hours, limit=1000
+    )
+    dhcp_identities = _build_dhcp_identities(dhcp_records)
+
     logql = '{app="pfsense", security_tier="tier_1_outbound_suspicious"}'
-    records = query_loki(loki_url, logql, hours=hours, limit=500)
+    records = query_loki(loki_url, logql, hours=hours, limit=2000)
+
+    grouped: dict[tuple[str, str, str, str, str, str], dict[str, Any]] = {}
+    for r in records:
+        hits = int(r.get("hit_count") or 1)
+        src_ip = str(r.get("src_ip") or "unknown")
+        dst_ip = str(r.get("dst_ip") or "unknown")
+        dst_port = str(r.get("dst_port") or "0")
+        proto = str(r.get("proto") or "unknown")
+        sub_type = str(r.get("sub_type") or "unknown")
+        action = str(r.get("action") or "unknown")
+        iface = str(r.get("interface") or "unknown").strip().lower()
+        direction = str(r.get("direction") or "unknown").strip().lower()
+        tracker = format_rule_tracker(str(r.get("rule_tracker") or ""))
+        src_port = str(r.get("src_port") or "0")
+        tcp_flags = str(r.get("tcp_flags") or "")
+        fw_host = str(r.get("host") or "").strip()
+
+        key = (src_ip, dst_ip, dst_port, iface, tracker, sub_type)
+        bucket = grouped.get(key)
+        if bucket is None:
+            ident = dhcp_identities.get(src_ip)
+            iface_info = roles.get(iface)
+            iface_label = iface_info[0] if iface_info else iface
+            expected_net = iface_info[1] if iface_info else None
+            bucket = {
+                "src_ip": src_ip,
+                "src_identity": _format_identity_label(ident),
+                "src_mac_vendor": ident[2] if ident else "",
+                "src_ports": [],
+                "dst_ip": dst_ip,
+                "dst_port": dst_port,
+                "proto": proto,
+                "sub_type": sub_type,
+                "action": action,
+                "interface": iface,
+                "interface_label": iface_label,
+                "direction": direction,
+                "rule_tracker": tracker,
+                "tcp_flags": tcp_flags,
+                "total_hits": 0,
+                "source_outside_interface_subnet": direction == "in"
+                and is_ip_outside_subnet(src_ip, expected_net),
+                "dst_is_firewall_gateway": dst_ip in gateways
+                or (bool(fw_host) and dst_ip == fw_host),
+            }
+            grouped[key] = bucket
+
+        bucket["total_hits"] += hits
+        if src_port != "0" and src_port not in bucket["src_ports"] and len(bucket["src_ports"]) < 5:
+            bucket["src_ports"].append(src_port)
+
+    grouped_list = sorted(grouped.values(), key=lambda x: x["total_hits"], reverse=True)
     print(
         json.dumps(
             {
                 "window_hours": hours,
                 "count": len(records),
+                "grouped_flows": grouped_list,
                 "events": records[:50],
             },
             indent=2,
@@ -339,7 +699,7 @@ def cmd_outbound(loki_url: str, hours: int) -> None:
 
 
 def cmd_ai_reports(loki_url: str, hours: int) -> None:
-    """Retrieve historical Claude AI security reports stored in Loki."""
+    """Retrieve historical AI security reports stored in Loki."""
     logql = '{app="pfsense", security_tier="ai_report"}'
     records = query_loki(loki_url, logql, hours=hours, limit=50)
     print(
@@ -365,6 +725,16 @@ def main() -> None:
         help="Base URL of the Grafana Loki instance (default: $LOKI_URL or http://localhost:3100)",
     )
     parser.add_argument(
+        "--interface-context",
+        default=os.getenv("PFSENSE_INTERFACE_CONTEXT", ""),
+        help="Optional interface role/subnet mapping (iface:Label:CIDR,... or $PFSENSE_INTERFACE_CONTEXT)",
+    )
+    parser.add_argument(
+        "--gateway-ips",
+        default=os.getenv("PFSENSE_GATEWAY_IPS", ""),
+        help="Optional comma-separated pfSense gateway IPs (or $PFSENSE_GATEWAY_IPS)",
+    )
+    parser.add_argument(
         "--no-geoip",
         action="store_true",
         help="Disable external GeoIP/ASN batch enrichment",
@@ -384,18 +754,36 @@ def main() -> None:
     p_out = subparsers.add_parser("outbound", help="List Tier 1 suspicious outbound LAN->WAN traffic")
     p_out.add_argument("--hours", type=int, default=24, help="Lookback window in hours (default: 24)")
 
-    p_ai = subparsers.add_parser("ai-reports", help="List recent Claude AI security assessments")
+    p_ai = subparsers.add_parser("ai-reports", help="List recent AI security assessments")
     p_ai.add_argument("--hours", type=int, default=72, help="Lookback window in hours (default: 72)")
 
     args = parser.parse_args()
     enrich_geoip = not getattr(args, "no_geoip", False)
 
     if args.command == "summary":
-        cmd_summary(args.loki_url, args.hours, enrich_geoip=enrich_geoip)
+        cmd_summary(
+            args.loki_url,
+            args.hours,
+            enrich_geoip=enrich_geoip,
+            interface_context=args.interface_context,
+            gateway_ips=args.gateway_ips,
+        )
     elif args.command == "inspect-ip":
-        cmd_inspect_ip(args.loki_url, args.ip, args.hours, enrich_geoip=enrich_geoip)
+        cmd_inspect_ip(
+            args.loki_url,
+            args.ip,
+            args.hours,
+            enrich_geoip=enrich_geoip,
+            interface_context=args.interface_context,
+            gateway_ips=args.gateway_ips,
+        )
     elif args.command == "outbound":
-        cmd_outbound(args.loki_url, args.hours)
+        cmd_outbound(
+            args.loki_url,
+            args.hours,
+            interface_context=args.interface_context,
+            gateway_ips=args.gateway_ips,
+        )
     elif args.command == "ai-reports":
         cmd_ai_reports(args.loki_url, args.hours)
 

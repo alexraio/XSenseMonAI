@@ -34,6 +34,8 @@ class NormalizedLogEvent(BaseModel):
     interface: str = "unknown"
     hit_count: int = 1
     tcp_flags: str = ""
+    rule_tracker: str = ""
+    firewall_host: str = ""
     raw_log: str = ""
     src_mac: str = ""
     src_host: str = ""
@@ -80,11 +82,19 @@ class OutboundAnomalySummary(BaseModel):
     total_hits: int
     src_ports: list[str] = Field(default_factory=list)
     sample_tcp_flags: str = ""
+    interfaces: list[str] = Field(default_factory=list)
+    interface_labels: list[str] = Field(default_factory=list)
+    directions: list[str] = Field(default_factory=list)
+    rule_trackers: list[str] = Field(default_factory=list)
     dst_geoip: GeoIPInfo | None = None
     src_mac: str = ""
     src_host: str = ""
+    src_mac_vendor: str = ""
     dst_mac: str = ""
     dst_host: str = ""
+    dst_mac_vendor: str = ""
+    source_outside_interface_subnet: bool = False
+    dst_is_firewall_gateway: bool = False
 
 
 class AuthOrAccessSummary(BaseModel):
@@ -96,10 +106,12 @@ class AuthOrAccessSummary(BaseModel):
     dst_port: str
     proto: str
     total_hits: int
+    interfaces: list[str] = Field(default_factory=list)
     sample_raw_logs: list[str] = Field(default_factory=list)
     src_geoip: GeoIPInfo | None = None
     src_mac: str = ""
     src_host: str = ""
+    src_mac_vendor: str = ""
 
 
 class WanOffenderSummary(BaseModel):

@@ -260,6 +260,8 @@ LLM_MODEL=google/gemini-2.5-flash
 | `VECTOR_SYSLOG_PORT` | UDP port exposed for pfSense syslog | `5140` |
 | `LOKI_HTTP_PORT` | TCP port exposed for Grafana & Hermes | `3100` |
 | `PFSENSE_WAN_INTERFACES` | Comma-separated WAN interface names (`direction="in"` traffic is classified as WAN Tier 2/3 even in Double-NAT/DMZ setups) | `wan,igb0,em0,vtnet0,pppoe0,ix0,re0,igc0` |
+| `PFSENSE_INTERFACE_CONTEXT` | Optional `iface:Label[:CIDR]` mapping to label interfaces and detect out-of-subnet packets (e.g. VPN client transitions) | `igb1:LAN:192.168.1.0/24` |
+| `PFSENSE_GATEWAY_IPS` | Optional comma-separated pfSense gateway IPs across LAN/VLANs (`[pfSense Gateway]` labeling) | `192.168.1.1,172.16.0.1` |
 | `ANALYSIS_INTERVAL_MINUTES` | Frequency of automated AI checks | `15` |
 | `MAX_CATCHUP_MINUTES` | Max look-back to backfill windows missed during host sleep/downtime | `1440` |
 | `MONITORING_MODE` | Operational lifecycle (`auto`, `onboarding`, or `steady`) | `auto` |

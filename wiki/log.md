@@ -344,6 +344,19 @@ This file is the append-only chronological log (`log.md`) defined by the [LLM Wi
 - Added defense-in-depth in [`analyzer/src/config.py`](../analyzer/src/config.py) (`pfsense_wan_interfaces`) and [`analyzer/src/filter_engine.py`](../analyzer/src/filter_engine.py) so legacy/buffered Tier 1 events arriving `in` on a configured WAN interface are safely reclassified to Tier 3 / Tier 2.
 - Added `igc0` to default `PFSENSE_WAN_INTERFACES` in [`.env.example`](../.env.example) and [`docker-compose.yml`](../docker-compose.yml) (aligning with [`setup.sh`](../setup.sh)), updated [`README.md`](../README.md), [`wiki/components/vector-pipeline.md`](components/vector-pipeline.md), and [`wiki/concepts/three-tier-hybrid-strategy.md`](concepts/three-tier-hybrid-strategy.md), and added regression test coverage in [`tests/test_regressions.py`](../tests/test_regressions.py).
 
+---
+
+## [2026-12-03] feat | Added Interface/Subnet Context, Rule Tracker Decoding, Offline OUI Lookup & Multi-Day Hermes Audits (`feature/rich-flow-context-and-audit`)
+
+- Investigated an isolated Tier 1 lateral-block alert (`10.0.0.99 -> 192.168.10.1:65000`) and identified missing telemetry propagation in the Analyzer, Telegram Notifier, and Hermes CLI (`interface`, `direction`, `rule_tracker`, `host`, offline OUI vendor, and Tier 3 limit truncation in multi-day `summary` queries).
+- Added [`analyzer/src/network_context.py`](../analyzer/src/network_context.py):
+  - Implemented `PFSENSE_INTERFACE_CONTEXT` (`iface:Label[:CIDR]`) parsing, `PFSENSE_GATEWAY_IPS` + syslog sender `host` gateway detection (`is_gateway_ip`), out-of-subnet inbound source detection (`is_ip_outside_subnet`), built-in pfSense `rule_tracker` decoding (`1000000103` → `Default deny IPv4`, etc.), and offline IEEE OUI / LAA randomized MAC labeling (`lookup_mac_vendor`).
+- Propagated rich context through [`analyzer/src/models.py`](../analyzer/src/models.py), [`analyzer/src/config.py`](../analyzer/src/config.py), [`analyzer/src/loki_client.py`](../analyzer/src/loki_client.py), [`analyzer/src/filter_engine.py`](../analyzer/src/filter_engine.py), [`analyzer/src/ai_analyst.py`](../analyzer/src/ai_analyst.py), and [`analyzer/src/notifier.py`](../analyzer/src/notifier.py) (adding a `📡 Flow Details` section to Telegram reports and guiding the LLM to distinguish transient client VPN / mobile handover out-of-subnet packets from genuine lateral malware).
+- Upgraded [`hermes_skill/query_pfsense_loki.py`](../hermes_skill/query_pfsense_loki.py) (zero-dependency stdlib):
+  - Switched `cmd_summary` to 5 separate per-tier LogQL queries so multi-day audits (`--hours 120` / `168`) never truncate Tier 1, Tier 2, or AI reports behind Tier 3 WAN block volume.
+  - Added interface/rule/vendor/out-of-subnet/gateway enrichment to `summary`, `inspect-ip`, and `outbound` (`grouped_flows`).
+- Added unit and integration tests in [`tests/test_network_context_and_audit.py`](../tests/test_network_context_and_audit.py) and updated [`.env.example`](../.env.example), [`README.md`](../README.md), [`hermes_skill/SKILL.md`](../hermes_skill/SKILL.md), [`wiki/components/ai-analyzer-minimax.md`](components/ai-analyzer-minimax.md), and [`wiki/components/hermes-agent-skill.md`](components/hermes-agent-skill.md).
+
 
 
 
