@@ -15,29 +15,34 @@ Use this skill whenever the user asks to:
 ## Prerequisites on the Hermes Ubuntu VM
 
 1. Copy `query_pfsense_loki.py` to `/usr/local/bin/query_pfsense_loki.py` (or `~/.hermes/skills/pfsense-security-monitor/query_pfsense_loki.py`) and make it executable (`chmod +x`).
-2. Set `LOKI_URL` in `~/.hermes/.env`:
+2. Set `LOKI_URL` (and optionally `PFSENSE_INTERFACE_CONTEXT` / `PFSENSE_GATEWAY_IPS`) in `~/.hermes/.env`:
    ```bash
    LOKI_URL=http://<DOCKER_HOST_IP>:3100
+   # Optional topology context for human-readable interface labels and out-of-subnet detection:
+   # PFSENSE_INTERFACE_CONTEXT=igb0:WAN:192.168.1.0/24,igb1:LAN:192.168.10.0/24,igb1.30:IoT:172.16.0.0/24
+   # PFSENSE_GATEWAY_IPS=192.168.10.1,172.16.0.1
    ```
 3. Ensure pfSense has a firewall rule on the Hermes VLAN interface allowing **TCP port 3100** from the Hermes Ubuntu VM IP to `<DOCKER_HOST_IP>`.
 
 ## Available Commands
 
-Run the script via terminal tool and parse its JSON output. Both `summary` and `inspect-ip` automatically enrich public IPs with **GeoIP country, city, ISP, and ASN** metadata via batch lookup (pass `--no-geoip` to disable external GeoIP resolution):
+Run the script via terminal tool and parse its JSON output. Both `summary` and `inspect-ip` automatically enrich public IPs with **GeoIP country, city, ISP, and ASN** metadata via batch lookup (pass `--no-geoip` to disable external GeoIP resolution), and enrich internal IPs with **interface labels, pfSense rule trackers, offline MAC OUI vendor tags, and out-of-subnet / gateway flags** (configurable via `$PFSENSE_INTERFACE_CONTEXT` / `--interface-context` and `$PFSENSE_GATEWAY_IPS` / `--gateway-ips`):
 
-### 1. Overall Security Summary (3 Tiers + GeoIP/ASN + Recent AI Reports)
+### 1. Overall Security Summary (Per-Tier Multi-Day Safe + GeoIP/ASN + Flow Context)
+Uses separate per-tier LogQL queries so multi-day lookups (`--hours 120` or `--hours 168`) never truncate Tier 1, Tier 2, or AI reports behind Tier 3 WAN block volume:
 ```bash
 python3 ~/.hermes/skills/pfsense-security-monitor/query_pfsense_loki.py summary --hours 24
 ```
 
-### 2. Deep-Dive Investigation on a Specific IP Address (with GeoIP/ASN)
+### 2. Deep-Dive Investigation on a Specific IP Address (with GeoIP/ASN & Interface/Rule Timeline)
 When the user asks *"What did IP 185.220.101.42 do?"* or *"Check internal host 192.168.1.50"*:
 ```bash
 python3 ~/.hermes/skills/pfsense-security-monitor/query_pfsense_loki.py inspect-ip 185.220.101.42 --hours 168
 ```
-*(Note: The output JSON includes a `geoip` object with `country`, `country_code`, `city`, `isp`, and `asn`. Combine with `whois` or `dig -x` if deeper RIR contact details are needed.)*
+*(Note: The output JSON includes `mac_vendor`, `interfaces_involved`, `interface_labels_involved`, `rule_trackers_involved`, `source_outside_interface_subnet_hits`, `dst_is_firewall_gateway_hits`, per-event `interface`/`direction`/`rule_tracker`/`tcp_flags` in `recent_timeline`, and a `geoip` object with `country`, `country_code`, `city`, `isp`, and `asn`.)*
 
-### 3. Inspect Suspicious Outbound / Internal Lateral Traffic (Tier 1)
+### 3. Inspect Suspicious Outbound / Internal Lateral Traffic (Tier 1 Grouped + Raw)
+Returns `grouped_flows` (aggregated by source, destination, port, interface, rule tracker, and sub-type with identity/vendor/topology flags) alongside recent raw events:
 ```bash
 python3 ~/.hermes/skills/pfsense-security-monitor/query_pfsense_loki.py outbound --hours 24
 ```

@@ -92,6 +92,8 @@ class LokiClient:
                         interface=str(parsed.get("interface") or "unknown"),
                         hit_count=int(parsed.get("hit_count") or 1),
                         tcp_flags=str(parsed.get("tcp_flags") or ""),
+                        rule_tracker=str(parsed.get("rule_tracker") or ""),
+                        firewall_host=str(parsed.get("host") or ""),
                         raw_log=str(parsed.get("raw_log") or ""),
                         src_mac=str(parsed.get("client_mac") or parsed.get("src_mac") or ""),
                         src_host=str(parsed.get("client_hostname") or parsed.get("src_host") or ""),

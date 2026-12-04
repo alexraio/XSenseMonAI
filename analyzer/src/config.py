@@ -156,6 +156,8 @@ class AppConfig:
     pfsense_wan_interfaces: set[str] = field(
         default_factory=lambda: _parse_csv_set(DEFAULT_WAN_INTERFACES)
     )
+    pfsense_interface_context: str = ""
+    pfsense_gateway_ips: set[str] = field(default_factory=set)
 
     # State persistence path for deduplication cache
     state_file_path: Path = Path("/app/state/dedup_cache.json")
@@ -330,6 +332,8 @@ class AppConfig:
             pfsense_wan_interfaces=_parse_csv_set(
                 os.getenv("PFSENSE_WAN_INTERFACES", "").strip() or DEFAULT_WAN_INTERFACES
             ),
+            pfsense_interface_context=os.getenv("PFSENSE_INTERFACE_CONTEXT", "").strip(),
+            pfsense_gateway_ips=_parse_csv_set(os.getenv("PFSENSE_GATEWAY_IPS")),
             state_file_path=Path(
                 os.getenv("STATE_FILE_PATH", "/tmp/pfsensemon_dedup_cache.json")
             ),

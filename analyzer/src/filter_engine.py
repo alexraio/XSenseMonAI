@@ -20,8 +20,21 @@ from .models import (
     OutboundAnomalySummary,
     WanOffenderSummary,
 )
+from .network_context import (
+    format_rule_tracker,
+    is_gateway_ip,
+    is_ip_outside_subnet,
+    lookup_mac_vendor,
+    parse_interface_context,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def _append_unique_capped(items: list[str], value: str, cap: int = 5) -> None:
+    """Append `value` to `items` if non-empty, distinct, and below `cap`."""
+    if value and value not in items and len(items) < cap:
+        items.append(value)
 
 
 class DeduplicationCache:
@@ -103,6 +116,7 @@ class ZeroTokenFilterEngine:
             lease_ttl_hours=config.dhcp_lease_ttl_hours,
             enable_ptr_fallback=config.enable_ptr_fallback,
         )
+        self.interface_roles = parse_interface_context(config.pfsense_interface_context)
 
     def _is_whitelisted_internal_source(self, ev: NormalizedLogEvent) -> bool:
         """Return True if `ev` matches `WHITELIST_INTERNAL_IPS` by IP, Hostname, or MAC."""
@@ -142,10 +156,16 @@ class ZeroTokenFilterEngine:
         tier1_flags: dict[tuple[str, str, str, str, str, str], str] = {}
         tier1_src_ports: dict[tuple[str, str, str, str, str, str], list[str]] = defaultdict(list)
         tier1_identities: dict[tuple[str, str, str, str, str, str], tuple[str, str, str, str]] = {}
+        tier1_interfaces: dict[tuple[str, str, str, str, str, str], list[str]] = defaultdict(list)
+        tier1_directions: dict[tuple[str, str, str, str, str, str], list[str]] = defaultdict(list)
+        tier1_rule_trackers: dict[tuple[str, str, str, str, str, str], list[str]] = defaultdict(list)
+        tier1_outside_subnet: dict[tuple[str, str, str, str, str, str], bool] = {}
+        tier1_dst_gateway: dict[tuple[str, str, str, str, str, str], bool] = {}
 
         tier2_groups: dict[tuple[str, str, str, str, str], int] = defaultdict(int)
         tier2_samples: dict[tuple[str, str, str, str, str], list[str]] = defaultdict(list)
         tier2_identities: dict[tuple[str, str, str, str, str], tuple[str, str]] = {}
+        tier2_interfaces: dict[tuple[str, str, str, str, str], list[str]] = defaultdict(list)
 
         tier3_hits_by_ip: dict[str, int] = defaultdict(int)
         tier3_ports_by_ip: dict[str, set[str]] = defaultdict(set)
@@ -225,13 +245,27 @@ class ZeroTokenFilterEngine:
                     tier1_identities[t1_key] = (ev.src_host, ev.src_mac, ev.dst_host, ev.dst_mac)
                 if ev.tcp_flags and not tier1_flags.get(t1_key):
                     tier1_flags[t1_key] = ev.tcp_flags
-                if (
-                    ev.src_port
-                    and ev.src_port != "0"
-                    and ev.src_port not in tier1_src_ports[t1_key]
-                    and len(tier1_src_ports[t1_key]) < 5
+                if ev.src_port and ev.src_port != "0":
+                    _append_unique_capped(tier1_src_ports[t1_key], ev.src_port)
+
+                iface_clean = (ev.interface or "").strip().lower()
+                if iface_clean and iface_clean != "unknown":
+                    _append_unique_capped(tier1_interfaces[t1_key], iface_clean)
+                dir_clean = (ev.direction or "").strip().lower()
+                if dir_clean and dir_clean != "unknown":
+                    _append_unique_capped(tier1_directions[t1_key], dir_clean)
+                tracker_label = format_rule_tracker(ev.rule_tracker)
+                if tracker_label:
+                    _append_unique_capped(tier1_rule_trackers[t1_key], tracker_label)
+
+                if dir_clean == "in" and is_ip_outside_subnet(
+                    ev.src_ip, self.interface_roles.get(iface_clean)
                 ):
-                    tier1_src_ports[t1_key].append(ev.src_port)
+                    tier1_outside_subnet[t1_key] = True
+                if is_gateway_ip(
+                    ev.dst_ip, self.config.pfsense_gateway_ips, ev.firewall_host
+                ):
+                    tier1_dst_gateway[t1_key] = True
 
             # ------------------------------------------------------------------
             # Tier 2: Allowed Inbound WAN & pfSense Authentication Logs
@@ -243,6 +277,9 @@ class ZeroTokenFilterEngine:
                 tier2_groups[t2_key] += ev.hit_count
                 if t2_key not in tier2_identities:
                     tier2_identities[t2_key] = (ev.src_host, ev.src_mac)
+                iface_clean = (ev.interface or "").strip().lower()
+                if iface_clean and iface_clean != "unknown":
+                    _append_unique_capped(tier2_interfaces[t2_key], iface_clean)
                 if ev.raw_log and len(tier2_samples[t2_key]) < 3:
                     tier2_samples[t2_key].append(ev.raw_log[:220])
 
@@ -280,6 +317,12 @@ class ZeroTokenFilterEngine:
                 suppressed_count += 1
                 continue
             new_dedup_keys.append(dedup_key)
+            ifaces = tier1_interfaces.get(t1_key, [])
+            iface_labels = [
+                self.interface_roles[i].display_label()
+                for i in ifaces
+                if i in self.interface_roles
+            ]
             tier1_list.append(
                 OutboundAnomalySummary(
                     src_ip=src_ip,
@@ -291,10 +334,18 @@ class ZeroTokenFilterEngine:
                     total_hits=hits,
                     src_ports=tier1_src_ports.get(t1_key, []),
                     sample_tcp_flags=tier1_flags.get(t1_key, ""),
+                    interfaces=ifaces,
+                    interface_labels=iface_labels,
+                    directions=tier1_directions.get(t1_key, []),
+                    rule_trackers=tier1_rule_trackers.get(t1_key, []),
                     src_host=src_host,
                     src_mac=src_mac,
+                    src_mac_vendor=lookup_mac_vendor(src_mac),
                     dst_host=dst_host,
                     dst_mac=dst_mac,
+                    dst_mac_vendor=lookup_mac_vendor(dst_mac),
+                    source_outside_interface_subnet=tier1_outside_subnet.get(t1_key, False),
+                    dst_is_firewall_gateway=tier1_dst_gateway.get(t1_key, False),
                 )
             )
 
@@ -319,9 +370,11 @@ class ZeroTokenFilterEngine:
                     dst_port=dst_port,
                     proto=proto,
                     total_hits=hits,
+                    interfaces=tier2_interfaces.get(t2_key, []),
                     sample_raw_logs=tier2_samples[t2_key],
                     src_host=src_host,
                     src_mac=src_mac,
+                    src_mac_vendor=lookup_mac_vendor(src_mac),
                 )
             )
 

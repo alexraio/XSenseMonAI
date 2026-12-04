@@ -105,28 +105,24 @@ class TelegramNotifier:
         return configured
 
     @staticmethod
-    def _lookup_device_identity_label(ip: str, evaluation: FilterEvaluationResult) -> str:
-        """Return a compact `hostname | mac` label for an internal IP if present in evaluation."""
+    def _format_identity_parts(host: str, mac: str, vendor: str) -> str:
+        """Build a compact `host | mac · vendor` identity label."""
+        mac_part = f"{mac} · {vendor}" if (mac and vendor) else mac
+        if host and mac_part:
+            return f"{host} | {mac_part}"
+        return host or mac_part
+
+    @classmethod
+    def _lookup_device_identity_label(cls, ip: str, evaluation: FilterEvaluationResult) -> str:
+        """Return a compact `hostname | mac · vendor` label for an internal IP if present."""
         for t1 in evaluation.tier1_anomalies:
             if t1.src_ip == ip and (t1.src_host or t1.src_mac):
-                return (
-                    f"{t1.src_host} | {t1.src_mac}"
-                    if (t1.src_host and t1.src_mac)
-                    else (t1.src_host or t1.src_mac)
-                )
+                return cls._format_identity_parts(t1.src_host, t1.src_mac, t1.src_mac_vendor)
             if t1.dst_ip == ip and (t1.dst_host or t1.dst_mac):
-                return (
-                    f"{t1.dst_host} | {t1.dst_mac}"
-                    if (t1.dst_host and t1.dst_mac)
-                    else (t1.dst_host or t1.dst_mac)
-                )
+                return cls._format_identity_parts(t1.dst_host, t1.dst_mac, t1.dst_mac_vendor)
         for t2 in evaluation.tier2_events:
             if t2.src_ip == ip and (t2.src_host or t2.src_mac):
-                return (
-                    f"{t2.src_host} | {t2.src_mac}"
-                    if (t2.src_host and t2.src_mac)
-                    else (t2.src_host or t2.src_mac)
-                )
+                return cls._format_identity_parts(t2.src_host, t2.src_mac, t2.src_mac_vendor)
         return ""
 
     @classmethod
@@ -142,6 +138,59 @@ class TelegramNotifier:
             if label and label != "LAN":
                 return f"{escaped_ip} ({html.escape(label)})"
         return escaped_ip
+
+    @classmethod
+    def _format_tier1_flow_details_html(cls, evaluation: FilterEvaluationResult) -> list[str]:
+        """Render concise technical context (interface, rule tracker, flags, hints) for Tier 1 flows."""
+        if not evaluation.tier1_anomalies:
+            return []
+
+        lines: list[str] = ["\n<b>📡 Flow Details:</b>"]
+        for t1 in evaluation.tier1_anomalies[:5]:
+            src_port_suffix = (
+                f":{','.join(t1.src_ports[:2])}" if t1.src_ports else ""
+            )
+            src_id = cls._format_identity_parts(t1.src_host, t1.src_mac, t1.src_mac_vendor)
+            src_id_str = f" ({html.escape(src_id)})" if src_id else ""
+
+            dst_geo = t1.dst_geoip or evaluation.ip_geoip_map.get(t1.dst_ip)
+            dst_id = cls._format_identity_parts(t1.dst_host, t1.dst_mac, t1.dst_mac_vendor)
+            if t1.dst_is_firewall_gateway:
+                dst_suffix = " [pfSense Gateway]"
+            elif dst_id:
+                dst_suffix = f" ({html.escape(dst_id)})"
+            elif dst_geo and dst_geo.short_label() not in {"", "LAN"}:
+                dst_suffix = f" ({html.escape(dst_geo.short_label())})"
+            else:
+                dst_suffix = ""
+
+            meta_parts: list[str] = []
+            iface_display = (
+                t1.interface_labels[0]
+                if t1.interface_labels
+                else (t1.interfaces[0] if t1.interfaces else "")
+            )
+            if iface_display:
+                meta_parts.append(iface_display)
+            if t1.directions:
+                meta_parts.append("/".join(t1.directions))
+            if t1.sample_tcp_flags:
+                meta_parts.append(f"flags={t1.sample_tcp_flags}")
+            if t1.rule_trackers:
+                meta_parts.append(f"rule={t1.rule_trackers[0]}")
+            meta_parts.append(f"{t1.total_hits} hits")
+
+            warnings_parts: list[str] = []
+            if t1.source_outside_interface_subnet:
+                warnings_parts.append("⚠️ Source IP outside interface subnet")
+            warning_str = f" — {' | '.join(warnings_parts)}" if warnings_parts else ""
+
+            lines.append(
+                f"• <code>{html.escape(t1.src_ip + src_port_suffix)}</code>{src_id_str} "
+                f"→ <code>{html.escape(t1.dst_ip)}:{html.escape(t1.dst_port)}/{html.escape(t1.proto)}</code>{dst_suffix}\n"
+                f"  <i>{html.escape(' | '.join(meta_parts))}{html.escape(warning_str)}</i>"
+            )
+        return lines
 
     @staticmethod
     def _format_known_flow_suggestions_html(evaluation: FilterEvaluationResult) -> list[str]:
@@ -198,6 +247,7 @@ class TelegramNotifier:
                 ips_str += f" <i>(+{remaining} more)</i>"
             lines.append(f"\n<b>📌 Involved IPs:</b> {ips_str}")
 
+        lines.extend(self._format_tier1_flow_details_html(evaluation))
         lines.extend(self._format_known_flow_suggestions_html(evaluation))
 
         lines.append(
@@ -238,14 +288,26 @@ class TelegramNotifier:
                 src_port_suffix = (
                     f":{html.escape(','.join(t1.src_ports[:3]))}" if t1.src_ports else ""
                 )
-                src_id_str = (
-                    f" ({html.escape(t1.src_host or t1.src_mac)})"
-                    if (t1.src_host or t1.src_mac)
-                    else ""
+                src_id = self._format_identity_parts(t1.src_host, t1.src_mac, t1.src_mac_vendor)
+                src_id_str = f" ({html.escape(src_id)})" if src_id else ""
+                iface_label = (
+                    t1.interface_labels[0]
+                    if t1.interface_labels
+                    else (t1.interfaces[0] if t1.interfaces else "")
                 )
+                extra_tags: list[str] = []
+                if iface_label:
+                    extra_tags.append(iface_label)
+                if t1.rule_trackers:
+                    extra_tags.append(f"rule={t1.rule_trackers[0]}")
+                if t1.source_outside_interface_subnet:
+                    extra_tags.append("Source IP outside interface subnet")
+                if t1.dst_is_firewall_gateway:
+                    extra_tags.append("Target=pfSense Gateway")
+                extra_suffix = f" | {html.escape(' | '.join(extra_tags))}" if extra_tags else ""
                 lines.append(
                     f"• <code>{html.escape(t1.src_ip)}{src_port_suffix}</code>{src_id_str} → <code>{html.escape(t1.dst_ip)}:{html.escape(t1.dst_port)}/{html.escape(t1.proto)}</code>{dst_label} "
-                    f"[{html.escape(t1.action)}] ({t1.total_hits} hits)"
+                    f"[{html.escape(t1.action)}] ({t1.total_hits} hits){extra_suffix}"
                 )
 
         if evaluation.tier2_events:
