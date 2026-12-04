@@ -40,7 +40,11 @@ If `source_outside_interface_subnet` is `true` for a small number of blocked inb
 If `dst_is_firewall_gateway` is `true`, explicitly identify `dst_ip` as the pfSense firewall/gateway itself rather than an unknown internal server.
 Each Tier 1 entry also includes `src_ports` (the source port(s) used on the internal host) alongside `dst_port`. Always inspect `src_ports`: if an internal host originates traffic from a fixed, well-known P2P/DHT or daemon port (e.g. `6881/UDP` for BitTorrent Mainline DHT, `51820/UDP` for WireGuard, or `123/UDP` for NTP) towards random high destination ports across residential ISPs, identify it accurately as P2P/DHT peer discovery or service chatter blocked by firewall/pfBlockerNG rules rather than a malware C2 callback.
 If `known_authorized_flows` is present in the payload, it lists known legitimate internal/outbound flows for the involved hosts (already suppressed by the pre-filter). Use those descriptions to identify device roles when an host exhibits new anomalous connections on unlisted ports or targets.
-If `monitoring_mode` is `"steady"`, focus `key_findings`, `recommended_actions`, and `suspicious_ips` strictly on Tier 1 (`tier1_outbound_or_lateral_anomalies`), Tier 2 (`tier2_auth_and_allowed_wan_events`), and any correlated Tier 3 IPs present in `tier3_aggressive_wan_offenders`. Routine WAN block counters (`total_wan_blocked_packets_in_window`, `uncorrelated_wan_scanners_blocked_count`) may be mentioned at most as a single background sentence in `executive_summary`.
+If `process_attribution` is attached to a Tier 1 flow, it identifies the exact local executable (`binary_path`, `process_name`, `pid`, `user`, and optionally redacted `cmdline`) on the endpoint that opened that socket. Always name the process and user in `key_findings` and `recommended_actions`.
+If `correlated_network_endpoint_incidents` is present, it summarizes hosts where pfSense firewall telemetry and endpoint auditing events (authentication failures, privilege escalation, persistence changes, or attributed sockets) coincide. Treat cross-layer correlations as highest-confidence incidents.
+If `endpoint_audit_anomalies` is present, it lists host-level security findings (`auth`, `persistence` baseline deltas, unexpected `listen_new` sockets, or critical system events) collected by `pfsensemon-agent` across macOS, Linux, QNAP NAS, or Windows.
+If `known_authorized_endpoint_rules` is present, it lists authorized endpoint activities already baselined for involved hosts.
+If `monitoring_mode` is `"steady"`, focus `key_findings`, `recommended_actions`, and `suspicious_ips` strictly on Tier 1 (`tier1_outbound_or_lateral_anomalies`), Tier 2 (`tier2_auth_and_allowed_wan_events`), endpoint/correlated findings, and any correlated Tier 3 IPs present in `tier3_aggressive_wan_offenders`. Routine WAN block counters (`total_wan_blocked_packets_in_window`, `uncorrelated_wan_scanners_blocked_count`) may be mentioned at most as a single background sentence in `executive_summary`.
 
 CRITICAL: Do not output any thinking process, explanation, notes, or prelude. Start directly with the opening curly brace '{{' and output strictly a valid JSON object matching this exact schema:
 {{
@@ -158,9 +162,19 @@ class AnthropicSOCAnalyst:
         }
         if evaluation.known_flows_context:
             payload_dict["known_authorized_flows"] = evaluation.known_flows_context
+        if evaluation.correlated_incidents:
+            payload_dict["correlated_network_endpoint_incidents"] = [
+                item.model_dump(exclude_none=True) for item in evaluation.correlated_incidents
+            ]
+        if evaluation.endpoint_anomalies:
+            payload_dict["endpoint_audit_anomalies"] = [
+                item.model_dump(exclude_none=True) for item in evaluation.endpoint_anomalies
+            ]
+        if evaluation.known_endpoint_rules_context:
+            payload_dict["known_authorized_endpoint_rules"] = evaluation.known_endpoint_rules_context
 
         user_message = (
-            "Analyze the following aggregated pfSense firewall security telemetry and return "
+            "Analyze the following aggregated pfSense firewall and endpoint security telemetry and return "
             "the JSON security report:\n\n"
             f"{json.dumps(payload_dict, indent=2, ensure_ascii=False)}"
         )

@@ -15,6 +15,7 @@ from types import FrameType
 
 from .ai_analyst import AnthropicSOCAnalyst
 from .config import AppConfig
+from .correlation_engine import EndpointCorrelationEngine
 from .filter_engine import ZeroTokenFilterEngine
 from .geoip import enrich_evaluation_with_geoip
 from .known_flows import parse_compact_flow_rule
@@ -105,6 +106,7 @@ def run_analysis_window(
     window_end: datetime,
     dry_run: bool = False,
     active_mode: ActiveMonitoringMode | None = None,
+    correlation_engine: EndpointCorrelationEngine | None = None,
 ) -> CycleOutcome:
     """Analyze an explicit [window_start, window_end] time range."""
     window_minutes = round((window_end - window_start).total_seconds() / 60)
@@ -131,6 +133,28 @@ def run_analysis_window(
         record_dedup=not dry_run,
     )
 
+    if config.enable_endpoint_audit and hasattr(loki, "fetch_endpoint_events"):
+        try:
+            endpoint_events = loki.fetch_endpoint_events(
+                start_time=window_start,
+                end_time=window_end,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to fetch endpoint audit events from Loki: %s", exc)
+            endpoint_events = []
+
+        if endpoint_events:
+            correlator = correlation_engine or EndpointCorrelationEngine(
+                config=config,
+                dedup_cache=filter_engine.dedup,
+                identity_store=filter_engine.identity_store,
+            )
+            correlator.correlate(
+                evaluation=evaluation,
+                endpoint_events=endpoint_events,
+                record_dedup=not dry_run,
+            )
+
     if not evaluation.should_invoke_ai:
         logger.info(
             "Zero-Token Filter (mode=%s): No anomalies exceeded thresholds (raw_wan_blocks=%d, uncorrelated_wan_scanners=%d, dedup_suppressed=%d, known_flows_suppressed=%d). "
@@ -154,12 +178,14 @@ def run_analysis_window(
 
     if dry_run:
         logger.info(
-            "[DRY-RUN] Would call LLM (%s/%s) with %d Tier-1, %d Tier-2, %d Tier-3 items.",
+            "[DRY-RUN] Would call LLM (%s/%s) with %d Tier-1, %d Tier-2, %d Tier-3, %d endpoint anomaly, %d correlated incident item(s).",
             config.llm_provider,
             config.llm_model,
             len(evaluation.tier1_anomalies),
             len(evaluation.tier2_events),
             len(evaluation.tier3_offenders),
+            len(evaluation.endpoint_anomalies),
+            len(evaluation.correlated_incidents),
         )
         return CycleOutcome.COMPLETED
 
@@ -303,6 +329,11 @@ def main() -> int:
         help="List all active DHCP / Reverse-DNS device identities (IP <-> Hostname <-> MAC) and exit.",
     )
     parser.add_argument(
+        "--list-endpoint-rules",
+        action="store_true",
+        help="List all configured Known Endpoint suppression rules and exit.",
+    )
+    parser.add_argument(
         "--mode",
         choices=["auto", "onboarding", "steady"],
         default=None,
@@ -332,6 +363,16 @@ def main() -> int:
     if args.list_leases:
         leases = [lease.model_dump() for lease in filter_engine.identity_store.list_leases()]
         print(json.dumps(leases, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.list_endpoint_rules:
+        ep_correlator = EndpointCorrelationEngine(
+            config=config,
+            dedup_cache=filter_engine.dedup,
+            identity_store=filter_engine.identity_store,
+        )
+        ep_rules = [r.to_file_dict() for r in ep_correlator.known_rules.list_rules()]
+        print(json.dumps(ep_rules, indent=2, ensure_ascii=False))
         return 0
 
     if args.add_flow:

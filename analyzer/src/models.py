@@ -16,6 +16,8 @@ SecurityTier = Literal[
 
 SeverityLevel = Literal["INFO", "WARNING", "CRITICAL"]
 ActiveMonitoringMode = Literal["onboarding", "steady"]
+EndpointCategory = Literal["auth", "persistence", "network_socket", "heartbeat", "system"]
+EndpointSeverityHint = Literal["info", "low", "medium", "high", "critical"]
 
 
 class NormalizedLogEvent(BaseModel):
@@ -41,6 +43,53 @@ class NormalizedLogEvent(BaseModel):
     src_host: str = ""
     dst_mac: str = ""
     dst_host: str = ""
+
+
+class NormalizedEndpointEvent(BaseModel):
+    """Represents a single structured endpoint audit event retrieved from Grafana Loki."""
+
+    timestamp: datetime
+    schema_version: str = "1.0"
+    event_id: str = ""
+    host: str
+    host_os: str = "unknown"
+    host_ips: list[str] = Field(default_factory=list)
+    host_macs: list[str] = Field(default_factory=list)
+    category: str = "system"
+    sub_type: str = "unknown"
+    severity_hint: str = "info"
+    action: str = "unknown"
+    user: str = ""
+    process_name: str = ""
+    binary_path: str = ""
+    pid: int = 0
+    ppid: int = 0
+    cmdline: str = ""
+    src_ip: str = ""
+    src_port: str = "0"
+    dst_ip: str = ""
+    dst_port: str = "0"
+    proto: str = ""
+    persistence_kind: str = ""
+    persistence_path: str = ""
+    persistence_change: str = ""
+    privacy_profile: str = "balanced"
+    raw_log: str = ""
+    hit_count: int = 1
+
+
+class ProcessAttribution(BaseModel):
+    """Endpoint process context deterministically linked to a pfSense network flow."""
+
+    host: str
+    host_os: str = "unknown"
+    process_name: str = ""
+    binary_path: str = ""
+    pid: int = 0
+    user: str = ""
+    cmdline: str = ""
+    privacy_profile: str = "balanced"
+    observed_at: str = ""
 
 
 class GeoIPInfo(BaseModel):
@@ -95,6 +144,45 @@ class OutboundAnomalySummary(BaseModel):
     dst_mac_vendor: str = ""
     source_outside_interface_subnet: bool = False
     dst_is_firewall_gateway: bool = False
+    process_attribution: ProcessAttribution | None = None
+
+
+class EndpointAnomalySummary(BaseModel):
+    """Aggregated endpoint security anomaly promoted by the Zero-Token pre-filter."""
+
+    host: str
+    host_os: str = "unknown"
+    host_ips: list[str] = Field(default_factory=list)
+    category: str
+    sub_type: str
+    severity_hint: str = "medium"
+    action: str = "unknown"
+    total_hits: int = 1
+    user: str = ""
+    process_name: str = ""
+    binary_path: str = ""
+    pid: int = 0
+    cmdline: str = ""
+    src_ip: str = ""
+    dst_ip: str = ""
+    dst_port: str = "0"
+    proto: str = ""
+    persistence_kind: str = ""
+    persistence_path: str = ""
+    persistence_change: str = ""
+    sample_raw_logs: list[str] = Field(default_factory=list)
+
+
+class CorrelatedIncidentBundle(BaseModel):
+    """Cross-layer security incident combining pfSense firewall events with endpoint telemetry."""
+
+    host: str
+    host_os: str = "unknown"
+    host_ips: list[str] = Field(default_factory=list)
+    summary: str
+    firewall_findings: list[str] = Field(default_factory=list)
+    endpoint_findings: list[str] = Field(default_factory=list)
+    process_attributions: list[ProcessAttribution] = Field(default_factory=list)
 
 
 class AuthOrAccessSummary(BaseModel):
@@ -144,6 +232,10 @@ class FilterEvaluationResult(BaseModel):
     suppressed_by_known_flows_count: int = 0
     known_flows_context: list[dict[str, Any]] = Field(default_factory=list)
     ip_geoip_map: dict[str, GeoIPInfo] = Field(default_factory=dict)
+    endpoint_anomalies: list[EndpointAnomalySummary] = Field(default_factory=list)
+    correlated_incidents: list[CorrelatedIncidentBundle] = Field(default_factory=list)
+    suppressed_endpoint_rules_count: int = 0
+    known_endpoint_rules_context: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class AISecurityReport(BaseModel):

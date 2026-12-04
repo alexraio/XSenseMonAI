@@ -16,14 +16,18 @@ Welcome to the **PfsenseMon** LLM Wiki & Open Knowledge Format (OKF) catalog. Ag
 
 - [3-Tier Hybrid Monitoring Strategy](concepts/three-tier-hybrid-strategy.md) — Classification of pfSense traffic into Tier 1 (Suspicious Outbound/Lateral), Tier 2 (Auth & Allowed WAN), and Tier 3 (60s Aggregated WAN Blocks).
 - [Zero-Token Pre-Filter & Deduplication](concepts/zero-token-filter.md) — Local Python threshold evaluation, Onboarding vs. Steady-State (`MONITORING_MODE`) lifecycle with Tier 3 correlation, Identity-Aware Known Flows (`Hostname -> MAC -> IP` dynamic DHCP lease tracking), and TTL anti-spam cache.
+- [Cross-Platform Endpoint Auditing & pfSense Cross-Layer Correlation](concepts/endpoint-audit-and-correlation.md) — Unified endpoint telemetry (`auth`, `persistence` baseline diffs, `network_socket` attribution), `balanced`/`minimal` privacy profiles, and Zero-Token firewall↔process correlation.
 - [Multi-Source DNS Resolver Telemetry & FQDN Flow Correlation](concepts/dns-telemetry-correlation.md) — Ingestion of Unbound/dnsmasq syslog over `UDP 5141`, Flow-to-Domain attribution, and Zero-Token DNS anomaly detection.
+- [Cross-Platform Endpoint Auditing & Cross-Layer Correlation](concepts/endpoint-audit-and-correlation.md) — Host telemetry (auth, persistence baseline diffs, process-to-socket attribution) correlated deterministically with pfSense flows at zero baseline token cost.
 
 ## System Components (`components/`)
 
-- [Vector Syslog & VRL Pipeline](components/vector-pipeline.md) — Ingestion on `UDP 5140`, CSV `filterlog` parsing, `PFSENSE_WAN_INTERFACES` & RFC1918 detection, and 60-second `reduce` aggregation (`config/vector/vector.yaml`).
+- [Vector Syslog & VRL Pipeline](components/vector-pipeline.md) — Ingestion on `UDP 5140` (pfSense syslog) and `TCP 5142` (authenticated gzipped JSON endpoint batches), CSV `filterlog` parsing, and 60-second `reduce` aggregation (`config/vector/vector.yaml`).
+- [Cross-Platform Go Endpoint Auditing Agent (`pfsensemon-agent`)](components/endpoint-agent.md) — Pure-Go static endpoint collector for macOS, Linux, and QNAP NAS with ordered auto-discovery, privacy profiles, and circular disk buffering (`agent/`).
 - [Grafana Loki & Dashboard Integration](components/loki-and-grafana.md) — Single-binary TSDB storage with 30-day retention (`config/loki/loki-config.yaml`) and ready-to-import dashboard for the existing Grafana server (`config/grafana/dashboard-pfsense.json`).
 - [Python AI Analyzer, Multi-Provider LLM & GeoIP Enrichment](components/ai-analyzer-minimax.md) — Custom Python 3.12 service supporting `anthropic` (MiniMax/Claude), `ollama` (local), `openai` (LM Studio/vLLM/OpenAI), and `openrouter`, plus post-filter GeoIP/ASN enrichment and Telegram Bot alerting (`analyzer/`).
 - [Hermes Agent Interactive SOC Skill](components/hermes-agent-skill.md) — Zero-dependency CLI tool (`hermes_skill/query_pfsense_loki.py`) allowing the isolated Ubuntu Hermes Agent to query Loki over `TCP 3100`.
+- [Cross-Platform Go Endpoint Agent (pfsensemon-agent)](components/endpoint-agent.md) — Pure-Go static auditing agent (`agent/`) for macOS, Linux, and QNAP NAS with ordered autodiscovery, `balanced`/`minimal` privacy profiles, and gzip Bearer delivery to Vector `TCP 5142`.
 
 ## Operational Runbooks (`runbooks/`)
 

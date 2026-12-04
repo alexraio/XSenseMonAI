@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "eprule-qnapbackup",
+      "host": "qnap-nas",
+      "category": "persistence",
+      "sub_type": "cron_change",
+      "persistence_path": "/etc/config/crontab",
+      "description": "Scheduled nightly QNAP backup cron maintenance",
+      "enabled": true
+    },
+    {
+      "id": "eprule-macbackup",
+      "host": "workstation-mac",
+      "category": "network_socket",
+      "process_name": "restic",
+      "binary_path": "/opt/homebrew/bin/restic",
+      "description": "Authorized encrypted backup agent on macOS workstation",
+      "enabled": true
+    }
+  ]
+}

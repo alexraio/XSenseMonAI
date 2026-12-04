@@ -362,3 +362,67 @@ This file is the append-only chronological log (`log.md`) defined by the [LLM Wi
 
 
 
+
+---
+
+## [2026-12-04] feat | Implemented Cross-Platform Go Endpoint Auditing Agent & pfSense Cross-Layer Correlation (Milestone 1) (`feature/endpoint-audit-agent`)
+
+- Defined the unified Network + Endpoint architecture in [`DESIGN.md`](../DESIGN.md) (Section 11, Decisions `D22`–`D29`) and documented OKF pages [`wiki/concepts/endpoint-audit-and-correlation.md`](concepts/endpoint-audit-and-correlation.md) and [`wiki/components/endpoint-agent.md`](components/endpoint-agent.md).
+- Extended [`config/vector/vector.yaml`](../config/vector/vector.yaml), [`docker-compose.yml`](../docker-compose.yml), and [`.env.example`](../.env.example):
+  - Added `endpoint_http` (`0.0.0.0:5142/TCP`, `POST /v1/events`, gzip JSON) with fail-closed Bearer token validation (`ENDPOINT_INGEST_TOKEN`, `ENDPOINT_ALLOW_UNAUTHENTICATED=false`), immediate `del(.authorization)`, and Loki stream `{app="endpoint_audit"}`.
+- Extended the unified Python AI Analyzer (`analyzer/src/`):
+  - Added `NormalizedEndpointEvent`, `ProcessAttribution`, `EndpointAnomalySummary`, and `CorrelatedIncidentBundle` in [`analyzer/src/models.py`](../analyzer/src/models.py) and `fetch_endpoint_events()` in [`analyzer/src/loki_client.py`](../analyzer/src/loki_client.py).
+  - Added multi-NIC endpoint identity ingestion to [`analyzer/src/device_identity.py`](../analyzer/src/device_identity.py).
+  - Implemented [`analyzer/src/known_endpoint_rules.py`](../analyzer/src/known_endpoint_rules.py) (`config/known_endpoint_rules.example.json`) and [`analyzer/src/correlation_engine.py`](../analyzer/src/correlation_engine.py) for deterministic Zero-Token Flow↔Process attribution, persistence baseline delta evaluation, and cross-layer incident bundling.
+  - Updated [`analyzer/src/ai_analyst.py`](../analyzer/src/ai_analyst.py), [`analyzer/src/notifier.py`](../analyzer/src/notifier.py) (process attribution + Telegram `Known Endpoint Suppression` snippets), and [`analyzer/src/main.py`](../analyzer/src/main.py) (`--list-endpoint-rules`).
+- Built pure-Go (`CGO_ENABLED=0`), zero-dependency endpoint auditing agent under [`agent/`](../agent/README.md):
+  - Implemented `discover`, `run`, and `version` subcommands, ordered OS/QNAP autodiscovery, `privacy_profile: balanced | minimal` with edge secret redaction, bounded circular disk queue (`DiskQueue`), gzip Bearer HTTP shipper, persistence SHA-256 baseline diffing, and collectors for **macOS**, **Linux**, and **QNAP NAS** (native + `agent/Dockerfile.qnap`), plus compiling Windows stubs for Milestone 2.
+- Added synthetic cross-layer simulator [`scripts/simulate_cross_layer_incident.py`](../scripts/simulate_cross_layer_incident.py) and regression/unit tests in [`tests/test_endpoint_correlation.py`](../tests/test_endpoint_correlation.py) plus Go test suites across all `agent/internal/` packages.
+
+
+---
+
+## [2026-12-04] feat | Implemented Cross-Platform Go Endpoint Auditing Agent & pfSense Cross-Layer Correlation (Milestone 1) (`feature/endpoint-audit-agent`)
+
+- Completed structured `/grill-me` design interview and codified Milestone 1/2 architecture in Section 11 of [`DESIGN.md`](../DESIGN.md) (`D22`–`D29`).
+- **Vector Authenticated Endpoint Ingestion ([`config/vector/vector.yaml`](../config/vector/vector.yaml), [`docker-compose.yml`](../docker-compose.yml), [`.env.example`](../.env.example))**:
+  - Added `endpoint_http` (`http_server` on `TCP 5142`, `/v1/events`, gzip JSON) with fail-closed Bearer Token validation (`ENDPOINT_INGEST_TOKEN` / `ENDPOINT_ALLOW_UNAUTHENTICATED=false`), immediate `del(.authorization)` stripping, and `loki_endpoint_sink` (`{app="endpoint_audit"}`).
+- **Unified Python AI Analyzer & Cross-Layer Correlation (`analyzer/src/`)**:
+  - Extended [`loki_client.py`](../analyzer/src/loki_client.py) (`fetch_endpoint_events`), [`models.py`](../analyzer/src/models.py) (`NormalizedEndpointEvent`, `ProcessAttribution`, `EndpointAnomalySummary`, `CorrelatedIncidentBundle`), and [`device_identity.py`](../analyzer/src/device_identity.py) (`ingest_endpoint_identities` with multi-IP host safety).
+  - Implemented [`known_endpoint_rules.py`](../analyzer/src/known_endpoint_rules.py) (`KnownEndpointRulesStore`, template [`config/known_endpoint_rules.example.json`](../config/known_endpoint_rules.example.json), Telegram suppression snippets) and [`correlation_engine.py`](../analyzer/src/correlation_engine.py) (`EndpointCorrelationEngine` for Zero-Token Flow↔Process attribution, endpoint threshold filtering, and host-level incident bundling).
+  - Updated [`ai_analyst.py`](../analyzer/src/ai_analyst.py), [`notifier.py`](../analyzer/src/notifier.py), and [`main.py`](../analyzer/src/main.py) (`--list-endpoint-rules`) while preserving 0 extra prompt tokens for pfSense-only deployments.
+- **Pure-Go (`CGO_ENABLED=0`) Endpoint Agent (`agent/`)**:
+  - Implemented zero-dependency Go agent with `discover`, `run`, `version`, ordered OS/QNAP auto-discovery ([`discover.go`](../agent/internal/discovery/discover.go)), `privacy_profile: balanced | minimal` + edge secret redaction ([`redact.go`](../agent/internal/privacy/redact.go)), bounded circular `DiskQueue`, gzip Bearer shipper, SHA-256 persistence baseline diffing, macOS Unified Log + `lsof` collectors, Linux/QNAP log tailing + `/proc/net` socket attribution, QNAP [`Dockerfile.qnap`](../agent/Dockerfile.qnap), and compiling Windows stubs (Milestone 2).
+- **Verification**:
+  - Added cross-layer simulator [`scripts/simulate_cross_layer_incident.py`](../scripts/simulate_cross_layer_incident.py) and Python tests [`tests/test_endpoint_correlation.py`](../tests/test_endpoint_correlation.py).
+  - Verified Go unit tests, static cross-compilation (`darwin/arm64`, `linux/amd64`, `linux/arm64`, `windows/amd64`), live macOS `discover` / `--dry-run` smoke checks, Vector VRL validation (`timberio/vector:0.39.0-alpine`), `ruff`, and full `pytest` suite.
+
+
+---
+
+## [2026-12-04] tune | Baselined Startup & Loopback `LISTEN` Sockets for Zero-Token Endpoint Silence (`feature/endpoint-audit-agent`)
+
+- Identified during live macOS E2E testing that pre-existing startup `LISTEN` sockets (e.g., Docker, IDE, `ControlCenter`) emitted `listen_new` events that triggered LLM alerts on a healthy workstation.
+- Updated [`SocketDeduplicator`](../agent/internal/collectors/sockets_common.go) (`agent/internal/collectors/sockets_common.go`) to baseline initial listeners as `listen_baseline` (`info`), classify subsequent loopback-only listeners (`127.0.0.1`, `::1`) as `listen_loopback` (`info`), and promote only newly exposed non-loopback listeners as `listen_new` (`high`).
+- Updated [`EndpointCorrelationEngine`](../analyzer/src/correlation_engine.py) (`analyzer/src/correlation_engine.py`) to ignore `listen_baseline`, `listen_loopback`, and loopback `listen_new` events at 0 LLM tokens.
+- Added regression coverage in [`agent/internal/collectors/sockets_common_test.go`](../agent/internal/collectors/sockets_common_test.go) and [`tests/test_endpoint_correlation.py`](../tests/test_endpoint_correlation.py), and verified live Zero-Token silence against the local Docker stack.
+
+
+---
+
+## [2026-12-04] feat | Completed Milestone 2: Native Windows Collectors, OS Service Installers & Multi-OS CI (`feature/endpoint-audit-agent`)
+
+- Replaced Windows compiling stubs with zero-dependency (`CGO_ENABLED=0`) native Windows collectors (`agentVersion = 0.2.0`):
+  - **Discovery & State Dir ([`config.go`](../agent/internal/config/config.go), [`discover.go`](../agent/internal/discovery/discover.go), [`priv_windows.go`](../agent/internal/discovery/priv_windows.go))**: Added Windows privilege probing, `ProgramData`/`LOCALAPPDATA` state directories, Startup/Registry/Task targets, and degraded channel handling (`Security` channel skipped without Administrator/SYSTEM).
+  - **Windows Event Log Collector ([`auth_windows_common.go`](../agent/internal/collectors/auth_windows_common.go), [`auth_windows.go`](../agent/internal/collectors/auth_windows.go))**: Implemented `wevtutil` + `EventRecordID` startup-cursor polling and XML parser covering `4625` (failed logon), `4720`/`4722`/`4732` (account/group changes), `4698` (task creation), `7045` (new service), and edge-filtered suspicious `4104` PowerShell script blocks.
+  - **Windows Persistence & Sockets ([`persistence_windows_common.go`](../agent/internal/collectors/persistence_windows_common.go), [`persistence_extra_windows.go`](../agent/internal/collectors/persistence_extra_windows.go), [`sockets_windows_common.go`](../agent/internal/collectors/sockets_windows_common.go), [`sockets_windows.go`](../agent/internal/collectors/sockets_windows.go))**: Integrated `HKLM`/`HKCU` `Run`/`RunOnce` and non-Microsoft `schtasks` diffing into `PersistenceMonitor`, and `netstat -ano` + `Win32_Process` (`tasklist` fallback) into `SocketDeduplicator`.
+- **OS Service Installers (`agent/install/`)**: Added macOS `LaunchDaemon` (`install.sh` + plist), Linux hardened `systemd` unit (`install.sh`), QNAP Container Station Compose + native static installer (`install-native.sh`), and Windows `install.ps1` (`NT AUTHORITY\SYSTEM` Scheduled Task).
+- **CI Matrix & Verification ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml))**: Added `go-agent-test-and-build` job (`go vet`, `go test`, 5-target static cross-compilation, shell syntax validation, and `Dockerfile.qnap` build check). Verified locally across Ruff, Pytest (including Windows correlation & installer tests), Vector VRL validation, Go unit tests, and all 5 static cross-compile targets.
+
+
+---
+
+## [2026-12-04] feat | Added Dedicated Grafana Endpoint Auditing Dashboard (`config/grafana/dashboard-endpoints.json`) (`feature/endpoint-audit-agent`)
+
+- Created [`config/grafana/dashboard-endpoints.json`](../config/grafana/dashboard-endpoints.json) (`uid: pfsensemon-endpoint-audit`) featuring dynamic `$host_os` and `$host` Loki template variables, KPI stat cards, category volume timeline, top 10 outbound processes (`action="connect"`), Auth/PrivEsc/PowerShell logs, persistence deltas, socket attribution stream, and unified AI reports.
+- Verified all 10 LogQL panel queries live against Loki (`HTTP 200`, `status=success`), added JSON/structure regression test in [`tests/test_endpoint_correlation.py`](../tests/test_endpoint_correlation.py), and updated [`wiki/components/loki-and-grafana.md`](components/loki-and-grafana.md) and [`agent/README.md`](../agent/README.md).
