@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from .models import AISecurityReport, NormalizedLogEvent
+from .models import AISecurityReport, NormalizedEndpointEvent, NormalizedLogEvent
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +104,97 @@ class LokiClient:
 
         logger.info(
             "Fetched %d normalized pfSense events from Loki between %s and %s",
+            len(events),
+            start_time.isoformat(),
+            end_time.isoformat(),
+        )
+        return events
+
+    def fetch_endpoint_events(
+        self,
+        start_time: datetime,
+        end_time: datetime,
+        limit: int = 5000,
+    ) -> list[NormalizedEndpointEvent]:
+        """Fetch structured endpoint audit events emitted by pfsensemon-agent from Loki."""
+        query = '{app="endpoint_audit"}'
+        params: dict[str, Any] = {
+            "query": query,
+            "start": str(int(start_time.timestamp() * 1e9)),
+            "end": str(int(end_time.timestamp() * 1e9)),
+            "limit": limit,
+            "direction": "backward",
+        }
+
+        url = f"{self.base_url}/loki/api/v1/query_range"
+        events: list[NormalizedEndpointEvent] = []
+
+        with httpx.Client(timeout=self.timeout) as client:
+            response = client.get(url, params=params)
+            response.raise_for_status()
+            payload = response.json()
+
+        streams = payload.get("data", {}).get("result", [])
+        for stream in streams:
+            stream_labels = stream.get("stream", {})
+            default_host = stream_labels.get("host", "unknown")
+            default_os = stream_labels.get("host_os", "unknown")
+            default_cat = stream_labels.get("category", "system")
+            default_sev = stream_labels.get("severity_hint", "info")
+
+            for ts_ns_str, raw_line in stream.get("values", []):
+                try:
+                    ts_dt = datetime.fromtimestamp(int(ts_ns_str) / 1e9, tz=UTC)
+                except (ValueError, TypeError):
+                    ts_dt = datetime.now(tz=UTC)
+
+                try:
+                    parsed = json.loads(raw_line)
+                    if not isinstance(parsed, dict):
+                        parsed = {"raw_log": str(raw_line)}
+                except json.JSONDecodeError:
+                    parsed = {"raw_log": raw_line}
+
+                raw_ips = parsed.get("host_ips") or []
+                raw_macs = parsed.get("host_macs") or []
+                host_ips = [str(ip).strip() for ip in raw_ips if str(ip).strip()] if isinstance(raw_ips, list) else []
+                host_macs = [str(m).strip() for m in raw_macs if str(m).strip()] if isinstance(raw_macs, list) else []
+
+                events.append(
+                    NormalizedEndpointEvent(
+                        timestamp=ts_dt,
+                        schema_version=str(parsed.get("schema_version") or "1.0"),
+                        event_id=str(parsed.get("event_id") or ""),
+                        host=str(parsed.get("host") or default_host),
+                        host_os=str(parsed.get("host_os") or default_os),
+                        host_ips=host_ips,
+                        host_macs=host_macs,
+                        category=str(parsed.get("category") or default_cat),
+                        sub_type=str(parsed.get("sub_type") or "unknown"),
+                        severity_hint=str(parsed.get("severity_hint") or default_sev),
+                        action=str(parsed.get("action") or "unknown"),
+                        user=str(parsed.get("user") or ""),
+                        process_name=str(parsed.get("process_name") or ""),
+                        binary_path=str(parsed.get("binary_path") or ""),
+                        pid=int(parsed.get("pid") or 0),
+                        ppid=int(parsed.get("ppid") or 0),
+                        cmdline=str(parsed.get("cmdline") or ""),
+                        src_ip=str(parsed.get("src_ip") or ""),
+                        src_port=str(parsed.get("src_port") or "0"),
+                        dst_ip=str(parsed.get("dst_ip") or ""),
+                        dst_port=str(parsed.get("dst_port") or "0"),
+                        proto=str(parsed.get("proto") or ""),
+                        persistence_kind=str(parsed.get("persistence_kind") or ""),
+                        persistence_path=str(parsed.get("persistence_path") or ""),
+                        persistence_change=str(parsed.get("persistence_change") or ""),
+                        privacy_profile=str(parsed.get("privacy_profile") or "balanced"),
+                        raw_log=str(parsed.get("raw_log") or ""),
+                        hit_count=int(parsed.get("hit_count") or 1),
+                    )
+                )
+
+        logger.info(
+            "Fetched %d normalized endpoint audit events from Loki between %s and %s",
             len(events),
             start_time.isoformat(),
             end_time.isoformat(),

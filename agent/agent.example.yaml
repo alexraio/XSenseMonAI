@@ -1,0 +1,43 @@
+# ==============================================================================
+# PfsenseMon Endpoint Auditing Agent Configuration (agent.yaml)
+# ==============================================================================
+
+# Vector HTTP ingest endpoint (TCP 5142 on your PfsenseMon Docker host)
+vector_url: "http://192.168.1.10:5142/v1/events"
+
+# Shared Bearer token matching ENDPOINT_INGEST_TOKEN in PfsenseMon .env
+bearer_token: "replace-with-random-bearer-token"
+
+# Privacy profile:
+#   - balanced (default): persistence deltas, 60s deduplicated sockets (incl. 80/443), redacted cmdline
+#   - minimal: strips cmdline completely, tracks only non-standard outbound ports + LISTEN sockets
+privacy_profile: "balanced"
+
+# Set true only if using self-signed HTTPS certificates on a trusted LAN
+tls_insecure_skip_verify: false
+
+# Local directory for circular offline queue & persistence baseline snapshot
+# (defaults per OS: /var/lib/pfsensemon-agent on Linux/macOS/QNAP, or ~/.pfsensemon-agent in user mode)
+state_dir: ""
+
+# Maximum local disk buffer size in MB (drop-oldest circular cap)
+buffer_max_mb: 50
+
+# Shipper batch flush interval in seconds
+flush_interval_seconds: 10
+
+# Host identity & health heartbeat interval in seconds
+heartbeat_interval_seconds: 300
+
+# Process-to-socket polling & deduplication intervals in seconds
+socket_poll_interval_seconds: 15
+socket_dedup_window_seconds: 60
+
+# Persistence baseline diff scan interval in seconds
+persistence_poll_interval_seconds: 60
+
+# Optional manual overrides & custom paths
+overrides:
+  extra_auth_logs: []
+  extra_persistence_paths: []
+  disable_collectors: []

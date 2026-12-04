@@ -34,21 +34,27 @@ timestamp: 2026-10-24T14:44:00Z
 
 ---
 
-## 2. Grafana Dashboard (`config/grafana/dashboard-pfsense.json`)
+## 2. Grafana Dashboards
 
-Importable directly into the existing Grafana server (`Dashboards -> New -> Import`):
-- **Stat Panels**:
-  - *Tier 1: Suspicious Outbound Events*
-  - *Tier 2: Auth & Allowed WAN Events*
-  - *Tier 3: Total Blocked WAN Packets (Aggregated)* — uses `sum(sum_over_time({app="pfsense", security_tier="tier_3_wan_blocked"} | json | unwrap hit_count [$__range]))` to reconstruct exact packet counts from Vector's 60-second summaries.
-- **Log Panels**:
-  - *🧠 Claude / MiniMax AI Security Reports* (`{app="pfsense", security_tier="ai_report"}`)
-  - *🔴 Tier 1 Stream*, *🟠 Tier 2 Stream*, and *🟡 Tier 3 Pre-Aggregated Stream*.
+1. **Firewall Dashboard ([`config/grafana/dashboard-pfsense.json`](../../config/grafana/dashboard-pfsense.json))**:
+   Importable directly into the existing Grafana server (`Dashboards -> New -> Import`):
+   - **Stat Panels**:
+     - *Tier 1: Suspicious Outbound Events*
+     - *Tier 2: Auth & Allowed WAN Events*
+     - *Tier 3: Total Blocked WAN Packets (Aggregated)* — uses `sum(sum_over_time({app="pfsense", security_tier="tier_3_wan_blocked"} | json | unwrap hit_count [$__range]))` to reconstruct exact packet counts from Vector's 60-second summaries.
+   - **Log Panels**:
+     - *🧠 Claude / MiniMax AI Security Reports* (`{app="pfsense", security_tier="ai_report"}`)
+     - *🔴 Tier 1 Stream*, *🟠 Tier 2 Stream*, and *🟡 Tier 3 Pre-Aggregated Stream*.
+2. **Endpoint Auditing Dashboard ([`config/grafana/dashboard-endpoints.json`](../../config/grafana/dashboard-endpoints.json))**:
+   Dedicated importable dashboard (`uid: pfsensemon-endpoint-audit`) with dynamic `$host_os` and `$host` Loki template variables:
+   - **KPI & Graphs**: Active Endpoint Hosts, Auth & PrivEsc Events, Persistence Changes, High/Critical Alerts, Telemetry Volume by Category, and Top 10 Active Processes (`action="connect"`).
+   - **Log Streams**: Auth/PrivEsc/PowerShell, Persistence Deltas & Exposed Listeners, Process-to-Socket Attribution (`{app="endpoint_audit", category="network_socket"}`), and Unified AI Security Reports.
 
 ---
 
 ## Related Pages
 
 - [Vector Syslog & VRL Pipeline](vector-pipeline.md)
+- [Cross-Platform Go Endpoint Agent](endpoint-agent.md)
 - [Python AI Analyzer & MiniMax Integration](ai-analyzer-minimax.md)
 - [Hermes Agent Interactive SOC Skill](hermes-agent-skill.md)

@@ -16,11 +16,14 @@ import socket
 from datetime import UTC, datetime
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
 from .models import NormalizedLogEvent
+
+if TYPE_CHECKING:
+    from .models import NormalizedEndpointEvent
 
 logger = logging.getLogger(__name__)
 
@@ -557,3 +560,59 @@ class DeviceIdentityStore:
             lease
             for _, lease in sorted(self._leases_by_ip.items(), key=lambda x: x[0])
         ]
+
+    def ingest_endpoint_identities(
+        self,
+        events: list[NormalizedEndpointEvent],
+        now: datetime | None = None,
+    ) -> int:
+        """Register `(ip -> hostname, mac)` bindings reported by endpoint agents.
+
+        Multi-homed hosts keep all their active private IPs without self-evicting, while
+        still preventing a new distinct host from inheriting an older device's binding.
+        """
+        if not events:
+            return 0
+
+        ts_iso = (now or datetime.now(tz=UTC)).astimezone(UTC).isoformat()
+        updated = 0
+
+        for ev in events:
+            norm_host = normalize_hostname(ev.host)
+            if not norm_host:
+                continue
+            macs = [normalize_mac(m) for m in ev.host_macs if normalize_mac(m)]
+            primary_mac = macs[0] if macs else ""
+
+            candidate_ips = [ip for ip in ev.host_ips if is_private_ip(ip)]
+            if ev.src_ip and is_private_ip(ev.src_ip) and ev.src_ip not in candidate_ips:
+                candidate_ips.append(ev.src_ip)
+
+            for idx, ip in enumerate(candidate_ips):
+                clean_ip = ip.strip()
+                mac_for_ip = macs[idx] if idx < len(macs) else primary_mac
+                existing = self._leases_by_ip.get(clean_ip)
+                if existing is not None:
+                    # Preserve DHCP-authoritative MAC if the same host already owns this IP
+                    if existing.hostname == norm_host:
+                        mac_for_ip = existing.mac or mac_for_ip
+                        source = existing.source if existing.source == "dhcp" else "endpoint_agent"
+                    else:
+                        source = "endpoint_agent"
+                else:
+                    source = "endpoint_agent"
+
+                self._leases_by_ip[clean_ip] = DeviceIdentity(
+                    ip=clean_ip,
+                    mac=mac_for_ip,
+                    hostname=norm_host,
+                    interface=existing.interface if existing and existing.hostname == norm_host else "",
+                    source=source,
+                    updated_at=ts_iso,
+                )
+                self._ptr_negative_cache.discard(clean_ip)
+                updated += 1
+
+        if updated > 0:
+            self.save()
+        return updated

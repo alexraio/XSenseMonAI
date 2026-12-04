@@ -51,6 +51,7 @@ While XSenseMonAI was born with deep, native integration for **pfSense** and **O
 - **Post-Filter GeoIP & ASN Enrichment**: Automatically enriches anomalous external IPs with **Country, City, ISP, and ASN** metadata only when an alert triggers (`ENABLE_GEOIP=true`), injecting rich geographical context into the LLM prompt and Telegram alerts.
 - **Anti-Spam Deduplication, Telegram Auto-Discovery & Raw Fallback**: Suppresses repeated alerts for the same ongoing scanner (configurable TTL cooldown), automatically discovers your numeric Telegram `chat_id` via `getUpdates` when you press `/start` on your bot, and sends a raw statistical Telegram alert if the AI engine is temporarily unreachable.
 - **Hermes Agent SOC Integration**: Includes a zero-dependency Python CLI tool and `SKILL.md` for your isolated Ubuntu **Hermes Agent**, enabling on-demand conversational threat hunting over Loki (`TCP 3100`).
+- **Cross-Platform Endpoint Auditing Agent (`agent/`) & Cross-Layer Correlation**: Pure-Go (`CGO_ENABLED=0`) static agent for **macOS**, **Linux**, **QNAP NAS**, and **Windows** (with OS service installers under `agent/install/` and multi-OS CI builds) shipping gzipped JSON batches over `TCP 5142` with Bearer auth, `balanced`/`minimal` privacy profiles, circular disk buffering, and deterministic Zero-Token firewall↔process attribution inside the unified Python AI Analyzer. See [`agent/README.md`](agent/README.md).
 - **Self-Maintaining LLM Wiki (Karpathy Pattern + Google OKF)**: Includes a structured knowledge base under [`wiki/`](wiki/index.md) following Andrej Karpathy's *LLM Wiki* pattern and Google Cloud's *Open Knowledge Format (`okf/SPEC.md`)*, audited automatically by `pytest`.
 
 ---
@@ -445,6 +446,15 @@ The test suite (**19 unit & regression tests** across [`tests/test_filter_engine
 Every `push` and `pull_request` to `main` triggers two automated GitHub Actions jobs:
 1. **`lint-and-test`**: Runs `ruff check` and `pytest -v` across Python `3.12` and `3.13` using `astral-sh/setup-uv@v5`.
 2. **`validate-vector-and-docker`**: Validates `config/vector/vector.yaml` using the official `timberio/vector:0.39.0-alpine` container (`validate --no-environment`) and builds the `analyzer` Docker image.
+
+---
+
+## Cross-Platform Endpoint Auditing Agent (`agent/` — Milestone 1)
+
+PfsenseMon also includes a pure-Go (`CGO_ENABLED=0`), zero-dependency endpoint auditing agent under [`agent/`](agent/README.md) supporting **macOS**, **Linux**, and **QNAP NAS** (with Windows stubs ready for Milestone 2):
+- **Ordered Auto-Discovery (`pfsensemon-agent discover`)**: Automatically probes native auth logs (`journalctl`, `/var/log/auth.log`, `/var/log/secure`, macOS Unified Log, QNAP `/etc/logs/event.log`), persistence targets (`LaunchDaemons`/`LaunchAgents`, `systemd`, `cron`, QNAP `autorun.sh`), and socket attribution (`lsof` / `/proc/net/*`).
+- **Privacy Profiles (`balanced` | `minimal`)**: `balanced` retains persistence deltas, 60s deduplicated sockets (including `80`/`443`), and secret-redacted `cmdline`; `minimal` strips `cmdline` and tracks only uncommon outbound ports + `LISTEN` sockets.
+- **Cross-Layer Correlation**: Ships gzipped JSON batches with Bearer authentication to Vector (`TCP 5142` -> Loki `{app="endpoint_audit"}`), enabling the unified AI Analyzer to attribute pfSense Tier 1 flows to exact endpoint processes (`binary_path`, `pid`, `user`) and suppress benign host rules via `config/known_endpoint_rules.json`.
 
 ---
 

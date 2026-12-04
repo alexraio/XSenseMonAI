@@ -96,8 +96,20 @@ The daemon now:
 
 ---
 
+## 7. Unified Endpoint Correlation & `known_endpoint_rules.json`
+
+When `ENABLE_ENDPOINT_AUDIT=true`, `run_analysis_window()` fetches `{app="endpoint_audit"}` events from Loki and passes them through [`EndpointCorrelationEngine`](../../analyzer/src/correlation_engine.py):
+- Updates `DeviceIdentityStore` with endpoint `(host, host_ips, host_macs)` bindings.
+- Attaches `ProcessAttribution` (`binary_path`, `pid`, `user`, redacted `cmdline`) to matching pfSense Tier 1 flows.
+- Evaluates standalone endpoint anomalies (`auth` brute-force >= `ENDPOINT_AUTH_FAIL_THRESHOLD`, `persistence` baseline deltas, `listen_new` sockets) while suppressing matches in [`KnownEndpointRulesStore`](../../analyzer/src/known_endpoint_rules.py) (`config/known_endpoint_rules.json`) at 0 tokens.
+- Bundles overlapping host findings into `CorrelatedIncidentBundle` entries for the LLM and Telegram alerts (with copy-pasteable `Known Endpoint Suppression` snippets).
+
+---
+
 ## Related Pages
 
 - [Zero-Token Pre-Filter & Deduplication](../concepts/zero-token-filter.md)
+- [Cross-Platform Endpoint Auditing & Cross-Layer Correlation](../concepts/endpoint-audit-and-correlation.md)
+- [Cross-Platform Go Endpoint Agent (`pfsensemon-agent`)](endpoint-agent.md)
 - [2026-10-23 End-to-End Live Verification](../raw/2026-10-23-e2e-verification-minimax.md)
 - [2026-10-24 Local LLM Benchmark & Comparison (LM Studio)](../raw/2026-10-24-local-llm-benchmark.md)
