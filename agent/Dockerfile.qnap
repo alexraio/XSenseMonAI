@@ -1,0 +1,12 @@
+# Multi-stage static build for QNAP Container Station (x86_64 or ARM64)
+FROM golang:1.22-alpine AS builder
+
+WORKDIR /src
+COPY . .
+RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /pfsensemon-agent ./cmd/pfsensemon-agent
+
+FROM alpine:3.20
+RUN apk add --no-cache ca-certificates
+COPY --from=builder /pfsensemon-agent /usr/local/bin/pfsensemon-agent
+ENTRYPOINT ["/usr/local/bin/pfsensemon-agent"]
+CMD ["run", "--config", "/etc/pfsensemon-agent/agent.yaml"]

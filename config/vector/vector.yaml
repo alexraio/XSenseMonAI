@@ -16,6 +16,16 @@ sources:
     mode: udp
     max_length: 65536
 
+  endpoint_http:
+    type: http_server
+    address: "0.0.0.0:5142"
+    path: "/v1/events"
+    strict_path: false
+    decoding:
+      codec: json
+    headers:
+      - authorization
+
 transforms:
   parse_and_classify:
     type: remap
@@ -336,6 +346,91 @@ transforms:
       .client_mac = to_string(.client_mac) ?? ""
       .client_hostname = to_string(.client_hostname) ?? ""
 
+  # ----------------------------------------------------------------------------
+  # Endpoint Auditing Agent Pipeline (HTTP/JSON + Bearer Auth -> Loki)
+  # ----------------------------------------------------------------------------
+  parse_endpoint_events:
+    type: remap
+    inputs:
+      - endpoint_http
+    drop_on_abort: true
+    source: |
+      # Fail-closed Bearer Token validation (strip authorization header immediately)
+      auth_header = strip_whitespace(to_string(.authorization) ?? "")
+      del(.authorization)
+
+      env_token, tok_err = get_env_var("ENDPOINT_INGEST_TOKEN")
+      expected_token = if tok_err == null { strip_whitespace(env_token) } else { "" }
+
+      env_unauth, unauth_err = get_env_var("ENDPOINT_ALLOW_UNAUTHENTICATED")
+      allow_unauth = if unauth_err == null { downcase(strip_whitespace(env_unauth)) == "true" } else { false }
+
+      if expected_token != "" {
+        expected_header = "Bearer " + expected_token
+        if auth_header != expected_header {
+          abort
+        }
+      } else if !allow_unauth {
+        abort
+      }
+
+      # Validate required classification and host identity fields
+      host_raw = strip_whitespace(to_string(.host) ?? "")
+      if host_raw == "" {
+        abort
+      }
+      host = downcase(host_raw)
+
+      category = downcase(strip_whitespace(to_string(.category) ?? ""))
+      allowed_categories = ["auth", "persistence", "network_socket", "heartbeat", "system"]
+      if !includes(allowed_categories, category) {
+        abort
+      }
+
+      sev_raw = downcase(strip_whitespace(to_string(.severity_hint) ?? "info"))
+      allowed_sev = ["info", "low", "medium", "high", "critical"]
+      severity_hint = if includes(allowed_sev, sev_raw) { sev_raw } else { "info" }
+
+      host_os_raw = downcase(strip_whitespace(to_string(.host_os) ?? "unknown"))
+      host_os = if host_os_raw != "" { host_os_raw } else { "unknown" }
+
+      .app = "endpoint_audit"
+      .schema_version = to_string(.schema_version) ?? "1.0"
+      .event_id = to_string(.event_id) ?? ""
+      .host = host
+      .host_os = host_os
+      .category = category
+      .sub_type = downcase(to_string(.sub_type) ?? "unknown")
+      .severity_hint = severity_hint
+      .action = downcase(to_string(.action) ?? "unknown")
+      .user = to_string(.user) ?? ""
+      .process_name = to_string(.process_name) ?? ""
+      .binary_path = to_string(.binary_path) ?? ""
+      .pid = to_int(.pid) ?? 0
+      .ppid = to_int(.ppid) ?? 0
+      .cmdline = to_string(.cmdline) ?? ""
+      .src_ip = to_string(.src_ip) ?? ""
+      .src_port = to_string(.src_port) ?? "0"
+      .dst_ip = to_string(.dst_ip) ?? ""
+      .dst_port = to_string(.dst_port) ?? "0"
+      .proto = downcase(to_string(.proto) ?? "")
+      .persistence_kind = to_string(.persistence_kind) ?? ""
+      .persistence_path = to_string(.persistence_path) ?? ""
+      .persistence_change = downcase(to_string(.persistence_change) ?? "")
+      .privacy_profile = downcase(to_string(.privacy_profile) ?? "balanced")
+      .raw_log = to_string(.raw_log) ?? ""
+      .hit_count = to_int(.hit_count) ?? 1
+
+      if !is_array(.host_ips) {
+        .host_ips = []
+      }
+      if !is_array(.host_macs) {
+        .host_macs = []
+      }
+
+      del(.source_type)
+      del(.path)
+
 sinks:
   loki_sink:
     type: loki
@@ -351,6 +446,25 @@ sinks:
       sub_type: "{{ sub_type }}"
       action: "{{ action }}"
       direction: "{{ direction }}"
+    buffer:
+      type: disk
+      max_size: 268435488
+      when_full: drop_newest
+
+  loki_endpoint_sink:
+    type: loki
+    inputs:
+      - parse_endpoint_events
+    endpoint: "http://loki:3100"
+    compression: snappy
+    encoding:
+      codec: json
+    labels:
+      app: "endpoint_audit"
+      host: "{{ host }}"
+      host_os: "{{ host_os }}"
+      category: "{{ category }}"
+      severity_hint: "{{ severity_hint }}"
     buffer:
       type: disk
       max_size: 268435488

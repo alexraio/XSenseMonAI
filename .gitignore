@@ -31,6 +31,8 @@ dedup_cache.json
 state.json
 *.state
 config/known_flows.json
+config/known_endpoint_rules.json
+agent/dist/
 
 # Temporary files, packet captures & logs
 *.log

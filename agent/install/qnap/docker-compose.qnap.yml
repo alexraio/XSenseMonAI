@@ -1,0 +1,22 @@
+# PfsenseMon Endpoint Agent — QNAP Container Station Stack
+# Mounts QTS /etc/logs and /etc/config read-only and shares host PID/network
+# namespaces so /proc socket-to-process attribution sees native QNAP services.
+services:
+  pfsensemon-agent:
+    build:
+      context: ../..
+      dockerfile: Dockerfile.qnap
+    container_name: pfsensemon-qnap-agent
+    network_mode: host
+    pid: host
+    restart: unless-stopped
+    environment:
+      - PFSENSEMON_FORCE_PLATFORM=qnap
+    volumes:
+      - ./agent.yaml:/etc/pfsensemon-agent/agent.yaml:ro
+      - /etc/logs:/etc/logs:ro
+      - /etc/config:/etc/config:ro
+      - qnap_agent_state:/var/lib/pfsensemon-agent
+
+volumes:
+  qnap_agent_state:

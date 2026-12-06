@@ -112,6 +112,12 @@ class AppConfig:
     dhcp_lease_ttl_hours: int = 168
     enable_ptr_fallback: bool = False
 
+    # Endpoint Auditing Agent & Cross-Layer Correlation settings
+    enable_endpoint_audit: bool = True
+    endpoint_auth_fail_threshold: int = 3
+    endpoint_correlation_window_seconds: int = 90
+    known_endpoint_rules_path: Path | None = None
+
     # Telegram Bot settings
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
@@ -242,6 +248,11 @@ class AppConfig:
             "true",
             "yes",
         }
+        enable_endpoint_audit = os.getenv("ENABLE_ENDPOINT_AUDIT", "true").lower() in {
+            "1",
+            "true",
+            "yes",
+        }
 
         provider = os.getenv("LLM_PROVIDER", "anthropic").strip().lower() or "anthropic"
         anthropic_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
@@ -300,6 +311,16 @@ class AppConfig:
             enable_geoip=enable_geoip,
             dhcp_lease_ttl_hours=max(1, int(os.getenv("DHCP_LEASE_TTL_HOURS", "168"))),
             enable_ptr_fallback=enable_ptr_fallback,
+            enable_endpoint_audit=enable_endpoint_audit,
+            endpoint_auth_fail_threshold=max(
+                1, int(os.getenv("ENDPOINT_AUTH_FAIL_THRESHOLD", "3"))
+            ),
+            endpoint_correlation_window_seconds=max(
+                10, int(os.getenv("ENDPOINT_CORRELATION_WINDOW_SECONDS", "90"))
+            ),
+            known_endpoint_rules_path=Path(
+                os.getenv("KNOWN_ENDPOINT_RULES_PATH", "config/known_endpoint_rules.json")
+            ),
             telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
             telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip(),
             telegram_enable_raw_fallback=raw_fallback,

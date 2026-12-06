@@ -9,6 +9,7 @@ import re
 import httpx
 
 from .config import AppConfig
+from .known_endpoint_rules import build_endpoint_rule_suggestions
 from .known_flows import build_flow_suggestions
 from .log_redaction import mask_identifier
 from .models import AISecurityReport, FilterEvaluationResult
@@ -190,7 +191,70 @@ class TelegramNotifier:
                 f"→ <code>{html.escape(t1.dst_ip)}:{html.escape(t1.dst_port)}/{html.escape(t1.proto)}</code>{dst_suffix}\n"
                 f"  <i>{html.escape(' | '.join(meta_parts))}{html.escape(warning_str)}</i>"
             )
+            if t1.process_attribution is not None:
+                proc = t1.process_attribution
+                proc_label = proc.binary_path or proc.process_name or "unknown"
+                proc_meta = f"pid={proc.pid}"
+                if proc.user:
+                    proc_meta += f", user={proc.user}"
+                lines.append(
+                    f"  ⚙️ <code>{html.escape(proc_label)}</code> <i>({html.escape(proc_meta)})</i>"
+                )
         return lines
+
+    @staticmethod
+    def _format_endpoint_anomalies_html(evaluation: FilterEvaluationResult) -> list[str]:
+        """Build structured HTML lines for correlated incidents and endpoint anomalies."""
+        lines: list[str] = []
+        if evaluation.correlated_incidents:
+            lines.append("\n<b>🔗 Cross-Layer Correlations (Firewall ↔ Endpoint):</b>")
+            for bundle in evaluation.correlated_incidents[:5]:
+                lines.append(
+                    f"• <b>{html.escape(bundle.host)}</b> ({html.escape(bundle.host_os)}): "
+                    f"{html.escape(bundle.summary)}"
+                )
+
+        if evaluation.endpoint_anomalies:
+            lines.append("\n<b>🖥️ Endpoint Audit Findings:</b>")
+            for ep in evaluation.endpoint_anomalies[:8]:
+                target = (
+                    ep.persistence_path
+                    or ep.binary_path
+                    or ep.process_name
+                    or ep.src_ip
+                    or ep.dst_port
+                    or ep.sub_type
+                )
+                meta_parts = [ep.host_os, ep.category, ep.sub_type, f"{ep.total_hits} hits"]
+                if ep.user:
+                    meta_parts.append(f"user={ep.user}")
+                if ep.pid:
+                    meta_parts.append(f"pid={ep.pid}")
+                lines.append(
+                    f"• <b>{html.escape(ep.host)}</b> — <code>{html.escape(target)}</code> [{html.escape(ep.action)}]\n"
+                    f"  <i>{html.escape(' | '.join(meta_parts))}</i>"
+                )
+        return lines
+
+    @staticmethod
+    def _format_known_endpoint_rule_suggestions_html(
+        evaluation: FilterEvaluationResult,
+    ) -> list[str]:
+        """Build copy-pasteable `known_endpoint_rules.json` snippets for endpoint anomalies."""
+        if not evaluation.endpoint_anomalies:
+            return []
+        suggestions = build_endpoint_rule_suggestions(
+            evaluation.endpoint_anomalies, max_suggestions=3
+        )
+        if not suggestions:
+            return []
+        out: list[str] = [
+            "\n💡 <b>Known Endpoint Suppression (if benign):</b>",
+            "<i>Add to <code>config/known_endpoint_rules.json</code>:</i>",
+        ]
+        for suggestion in suggestions:
+            out.append(f"<code>{html.escape(suggestion.to_json_snippet())}</code>")
+        return out
 
     @staticmethod
     def _format_known_flow_suggestions_html(evaluation: FilterEvaluationResult) -> list[str]:
@@ -248,7 +312,9 @@ class TelegramNotifier:
             lines.append(f"\n<b>📌 Involved IPs:</b> {ips_str}")
 
         lines.extend(self._format_tier1_flow_details_html(evaluation))
+        lines.extend(self._format_endpoint_anomalies_html(evaluation))
         lines.extend(self._format_known_flow_suggestions_html(evaluation))
+        lines.extend(self._format_known_endpoint_rule_suggestions_html(evaluation))
 
         lines.append(
             f"\n<i>🤖 Model: {html.escape(report.model_used)} "
@@ -329,7 +395,9 @@ class TelegramNotifier:
                 f"({evaluation.uncorrelated_wan_scanners_count} uncorrelated scanner IPs suppressed in steady mode)</i>"
             )
 
+        lines.extend(self._format_endpoint_anomalies_html(evaluation))
         lines.extend(self._format_known_flow_suggestions_html(evaluation))
+        lines.extend(self._format_known_endpoint_rule_suggestions_html(evaluation))
 
         return self._send_html_message("\n".join(lines))
 

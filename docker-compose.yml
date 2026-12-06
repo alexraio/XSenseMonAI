@@ -36,9 +36,12 @@ services:
         condition: service_healthy
     ports:
       - "${VECTOR_SYSLOG_PORT:-5140}:5140/udp"
+      - "${VECTOR_ENDPOINT_PORT:-5142}:5142/tcp"
     environment:
       - PFSENSE_WAN_INTERFACES=${PFSENSE_WAN_INTERFACES:-wan,igb0,em0,vtnet0,pppoe0,ix0,re0,igc0}
       - WHITELIST_OUTBOUND_PORTS=${WHITELIST_OUTBOUND_PORTS:-53,80,123,443,465,587,853,993,51820,1194}
+      - ENDPOINT_INGEST_TOKEN=${ENDPOINT_INGEST_TOKEN:-}
+      - ENDPOINT_ALLOW_UNAUTHENTICATED=${ENDPOINT_ALLOW_UNAUTHENTICATED:-false}
     volumes:
       - ./config/vector/vector.yaml:/etc/vector/vector.yaml:ro
       - vector_data:/var/lib/vector
@@ -67,6 +70,7 @@ services:
       # Persist dedup cache + scheduler cursor on the named volume (survives container recreation)
       - STATE_FILE_PATH=/app/state/dedup_cache.json
       - KNOWN_FLOWS_PATH=/app/config/known_flows.json
+      - KNOWN_ENDPOINT_RULES_PATH=/app/config/known_endpoint_rules.json
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

@@ -347,3 +347,55 @@ flowchart LR
 
 
 
+
+
+---
+
+## 11. Multi-Platform Endpoint Auditing Agent & Cross-Layer Correlation (`feature/endpoint-audit-agent`)
+
+### 11.1 Understanding Summary (Validated)
+- **What is being built**: A cross-platform, lightweight **Endpoint Auditing Agent** (`agent/`, pure Go with `CGO_ENABLED=0`) inside the PfsenseMon monorepo, coupled with a Vector HTTP/gzip ingest pipeline (`TCP 5142`) and a unified **Cross-Layer Correlation Engine** inside the Python AI Analyzer (`analyzer/`).
+- **Target Platforms & Delivery Milestones**:
+  - **Milestone 1**: Core agent architecture (`discover`, `run`, `version`), disk-backed circular offline queue, gzip/Bearer HTTP shipper, `privacy_profile` (`balanced` | `minimal`), full collectors for **macOS**, **Linux** (`systemd`/`journald`/`auth.log`/`secure`), and **QNAP NAS** (QTS/QuTS hero native static binary + Container Station), compiling stubs for Windows, Vector HTTP ingestion, unified AI Analyzer correlation, `known_endpoint_rules.json`, synthetic simulator, and tests.
+  - **Milestone 2**: Native **Windows** collectors (Windows Event Log `Security`/`System`/`TaskScheduler`/`PowerShell`, Scheduled Tasks & Registry Run persistence, Windows socket-to-process attribution), OS service installers (`launchd` / `systemd` / Windows Service / QNAP autorun), and CI multi-OS release builds.
+- **Core Telemetry Scope (Security + Process-to-Network Attribution)**:
+  1. **Authentication & Privilege Escalation (`auth`)**: Failed/successful SSH & remote logins, `sudo` escalations/failures, user/group creation or modification (`useradd`, `dscl`, QNAP access events).
+  2. **Persistence Baseline Diffing (`persistence`)**: Initial SHA-256 baseline snapshot on startup (`baseline_initialized`, zero alert spam), followed by delta-only notifications (`added`, `modified`, `removed`) across `LaunchDaemons`/`LaunchAgents` (macOS), `systemd`/cron (Linux), QNAP crontab/`autorun.sh`, and SSH `authorized_keys`.
+  3. **Process-to-Socket Attribution (`network_socket`)**: Periodic mapping of outbound connections and new `LISTEN` sockets to `(process_name, binary_path, pid, user, cmdline)`, deduplicated locally (60s TTL) so pfSense firewall anomalies can be attributed deterministically to the exact executable on the host.
+- **Ordered Auto-Discovery & Read-Only Privilege Model**:
+  - Runs as a strictly passive, read-only system service (`root` / admin) for full visibility, and degrades gracefully in unprivileged user-space (skipping restricted log files/directories with clear diagnostics via `pfsensemon-agent discover`).
+  - Automatically detects OS/distro and QNAP QTS/QuTS hero (`/etc/config/uLinux.conf`), probing log sources in priority order while supporting manual overrides in `agent.yaml`.
+
+### 11.2 Canonical Endpoint Event Schema (`schema_version: "1.0"`)
+Every endpoint event shipped to Vector `POST /v1/events` (gzipped JSON array or single JSON object) conforms to:
+- **Envelope & Host Identity**: `schema_version` (`"1.0"`), `event_id`, `timestamp` (RFC3339 UTC), `host` (normalized short hostname), `host_os` (`darwin` | `linux` | `qnap` | `windows`), `host_ips` (`list[str]`), `host_macs` (`list[str]`), `privacy_profile` (`balanced` | `minimal`).
+- **Classification**: `category` (`auth` | `persistence` | `network_socket` | `heartbeat` | `system`), `sub_type` (e.g., `ssh_failed`, `sudo_failed`, `launchagent_change`, `outbound_socket`, `listen_new`, `agent_heartbeat`), `severity_hint` (`info` | `low` | `medium` | `high` | `critical`), `action`, `hit_count`.
+- **Process & Auth Context**: `user`, `process_name`, `binary_path`, `pid`, `ppid`, `cmdline` (empty when `privacy_profile=minimal`), `raw_log`.
+- **Network Context**: `src_ip`, `src_port`, `dst_ip`, `dst_port`, `proto`.
+- **Persistence Context**: `persistence_kind`, `persistence_path`, `persistence_change` (`baseline_initialized` | `added` | `modified` | `removed`).
+- **Low-Cardinality Loki Labels**: `app="endpoint_audit"`, `host`, `host_os`, `category`, `severity_hint` (never put `pid`, `cmdline`, or `dst_ip` in Loki stream labels).
+
+### 11.3 Non-Functional Requirements & Security Model
+1. **Fail-Closed Edge Ingestion**: Vector validates `Authorization: Bearer <ENDPOINT_INGEST_TOKEN>` on `TCP 5142` (`ENDPOINT_ALLOW_UNAUTHENTICATED=false` by default) and immediately strips `.authorization` (`del(.authorization)`) before forwarding to Loki.
+2. **Edge Secret Redaction**: Before queuing or shipping, the agent redacts CLI flags/tokens (`--password`, `password=`, `Authorization: Bearer ...`, `api_key=`, `sk-...`, `ghp_...`, Telegram bot token shapes) from `cmdline` and `raw_log`.
+3. **Resilient Offline Buffering**: A bounded circular disk queue (`buffer_max_mb`, default 50 MB) preserves events across laptop sleep, WAN/LAN drops, or Vector restarts, dropping oldest records only when the cap is reached.
+4. **Zero-Token Silence & Backward Compatibility**: Healthy endpoints emitting only `heartbeat`, `baseline_initialized`, routine deduplicated `network_socket` records, or rules suppressed by `config/known_endpoint_rules.json` cost **0 LLM tokens**. PfSense-only deployments incur zero prompt overhead because endpoint fields are serialized only when populated.
+
+### 11.4 Architectural Decision Log (Phase 11)
+
+| # | Decision | Alternatives Considered | Why Chosen |
+|---|---|---|---|
+| **D22** | **Monorepo (`agent/`) sharing Vector, Loki, and AI Analyzer** | Separate repo/stack | Single `docker-compose.yml`, unified event contract, shared CI validation, native cross-layer correlation. |
+| **D23** | **Pure-Go (`CGO_ENABLED=0`) stdlib-only agent** | Python agent; Rust agent; osquery + Vector on every host | Zero runtime dependencies on macOS/Windows/Linux/QNAP ARM64/x86_64, ~15–25 MB RAM, trivial cross-compilation without external supply-chain friction. |
+| **D24** | **Ordered Auto-Discovery + QNAP Profile + `discover` CLI** | Hardcoded OS templates only | Adapts seamlessly across macOS Unified Log, `journald`, Debian/RHEL/Alpine paths, and QNAP QTS/Container Station while staying transparent and overridable. |
+| **D25** | **Vector `http_server` (`TCP 5142`) + Gzip JSON + Bearer Token + Disk Queue** | Raw UDP syslog; mTLS-only in v1 | Handles structured multi-field JSON safely, survives host sleep/reboots via disk queue, and enforces fail-closed authentication with optional TLS/reverse-proxy upgrade. |
+| **D26** | **Unified Python AI Analyzer (`EndpointCorrelationEngine`)** | Two separate AI Analyzers | Enables deterministic Zero-Token Flow↔Process attribution and host-level incident bundling before spending a single LLM token. |
+| **D27** | **Selectable `privacy_profile: balanced | minimal` (default `balanced`)** | Always-full cmdline; always-stripped cmdline | Preserves full forensic attribution (including port 80/443 blocks + redacted cmdline) on servers/NAS while offering strict `minimal` privacy on personal laptops. |
+| **D28** | **Zero-Token `known_endpoint_rules.json` + Telegram Snippets** | Hardcoded analyzer ignores only | Mirrors `known_flows.json` hot-reload UX so users can silence benign cron jobs or backup tools in one copy-paste. |
+| **D29** | **2-Milestone Delivery (M1: Core + macOS/Linux/QNAP + Analyzer; M2: Windows)** | All platforms in one pass; docs-only first | Delivers an end-to-end verifiable cross-layer pipeline immediately while keeping Windows native Event Log/WMI work clean and well-tested in Milestone 2. |
+| **D30** | **Zero-Dependency Windows Telemetry (`wevtutil` + `EventRecordID`, `reg`/`schtasks`, `netstat -ano` + CIM) & `NT AUTHORITY\SYSTEM` Scheduled Task Installer** | `golang.org/x/sys/windows/svc` + external EVTX/WMI libs | Preserves `CGO_ENABLED=0` stdlib-only offline builds across all 5 OS/arch targets while capturing `4625`/`4720`/`4698`/`7045`/suspicious `4104` events, Registry Run + non-Microsoft Scheduled Tasks, and process-to-socket attribution cleanly. |
+
+### 11.5 Milestone 2 Status (Implemented)
+- **Windows Native Collectors (`agent/internal/collectors/*_windows*.go`)**: Replaced Milestone 1 stubs with full Event Log polling (`wevtutil qe` with startup `EventRecordID` cursor and edge PowerShell `4104` filtering), Registry Run (`HKLM`/`HKCU`) + non-Microsoft Scheduled Task persistence diffing, and `netstat -ano` + `Win32_Process` (`tasklist` fallback) socket attribution.
+- **OS Service Installers (`agent/install/`)**: Added production installers and templates for macOS (`LaunchDaemon`), Linux (`systemd` read-only hardened unit), QNAP NAS (Container Station Compose + native static installer), and Windows (`install.ps1` `NT AUTHORITY\SYSTEM` task).
+- **CI Matrix (`.github/workflows/ci.yml`)**: Added `go-agent-test-and-build` job running `go vet`, `go test`, 5-target static cross-compilation, installer shell syntax checks, and `agent/Dockerfile.qnap` build verification.
