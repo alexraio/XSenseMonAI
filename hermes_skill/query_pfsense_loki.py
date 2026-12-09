@@ -12,12 +12,16 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import sys
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 GEOIP_BATCH_URL = (
@@ -86,6 +90,134 @@ KNOWN_OUI_VENDORS: dict[str, str] = {
 }
 
 _MAC_CLEAN_RE = re.compile(r"^[0-9a-f]{12}$")
+
+
+def _load_hermes_env_defaults(env_path: Path | None = None) -> dict[str, str]:
+    """Read key=value settings from `~/.hermes/.env` (or `$HERMES_ENV_FILE`) using stdlib only."""
+    target = (
+        env_path
+        if env_path is not None
+        else Path(os.getenv("HERMES_ENV_FILE", "~/.hermes/.env")).expanduser()
+    )
+    if not target.is_file():
+        return {}
+
+    parsed: dict[str, str] = {}
+    try:
+        raw_lines = target.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {}
+
+    for raw_line in raw_lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
+        if "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if not key:
+            continue
+        if len(val) >= 2 and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")):
+            val = val[1:-1]
+        parsed[key] = val
+    return parsed
+
+
+def _get_setting(
+    name: str,
+    default: str = "",
+    hermes_env: dict[str, str] | None = None,
+) -> str:
+    """Resolve a setting from OS environment first, then Hermes `.env` fallback, then default."""
+    env_val = os.getenv(name)
+    if env_val is not None and env_val != "":
+        return env_val
+    if hermes_env:
+        fallback_val = hermes_env.get(name, "")
+        if fallback_val != "":
+            return fallback_val
+    return default
+
+
+def resolve_ptr_batch(ips: list[str], timeout_seconds: float = 1.5) -> dict[str, str]:
+    """Perform bounded-timeout Reverse DNS (PTR) lookups for private/RFC1918 IPs."""
+    candidates: list[str] = []
+    for raw_ip in dict.fromkeys(ips):
+        cleaned = (raw_ip or "").strip()
+        if not cleaned or cleaned == "unknown":
+            continue
+        try:
+            addr = ipaddress.ip_address(cleaned)
+            if (
+                addr.is_private
+                and not addr.is_loopback
+                and not addr.is_link_local
+                and not addr.is_multicast
+            ):
+                candidates.append(cleaned)
+        except ValueError:
+            continue
+
+    if not candidates:
+        return {}
+
+    candidates = candidates[:25]
+    results: dict[str, str] = {}
+    lock = threading.Lock()
+
+    def _lookup(ip_str: str) -> None:
+        try:
+            fqdn, _, _ = socket.gethostbyaddr(ip_str)
+            short = fqdn.strip().rstrip(".").split(".", 1)[0].lower()
+            if short and short != "localhost":
+                with lock:
+                    results[ip_str] = short
+        except (OSError, ValueError):
+            pass
+
+    threads: list[threading.Thread] = []
+    for ip_str in candidates:
+        t = threading.Thread(target=_lookup, args=(ip_str,), daemon=True)
+        t.start()
+        threads.append(t)
+
+    deadline = time.monotonic() + max(0.1, timeout_seconds)
+    for t in threads:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        t.join(timeout=remaining)
+
+    with lock:
+        return dict(results)
+
+
+def _apply_ptr_to_identities(
+    identities: dict[str, tuple[str, str, str]],
+    candidate_ips: list[str],
+    resolve_ptr: bool,
+) -> None:
+    """Populate missing hostnames in `identities` via bounded PTR lookups when enabled."""
+    if not resolve_ptr:
+        return
+    missing = [
+        ip
+        for ip in dict.fromkeys(candidate_ips)
+        if ip and ip != "unknown" and (ip not in identities or not identities[ip][0])
+    ]
+    if not missing:
+        return
+    ptr_map = resolve_ptr_batch(missing)
+    for ip, hostname in ptr_map.items():
+        prev = identities.get(ip)
+        if prev is not None:
+            identities[ip] = (hostname, prev[1], prev[2])
+        else:
+            identities[ip] = (hostname, "", "")
 
 
 def format_rule_tracker(tracker: str | None) -> str:
@@ -265,16 +397,24 @@ def query_loki(
     logql: str,
     hours: int = 24,
     limit: int = 2000,
+    start_ns: int | None = None,
+    end_ns: int | None = None,
 ) -> list[dict[str, Any]]:
     """Execute a LogQL query_range request against Loki using Python's standard library."""
-    end_dt = datetime.now(tz=UTC)
-    start_dt = end_dt - timedelta(hours=max(1, hours))
+    if start_ns is None or end_ns is None:
+        end_dt = datetime.now(tz=UTC)
+        start_dt = end_dt - timedelta(hours=max(1, hours))
+        eff_start_ns = int(start_dt.timestamp() * 1e9)
+        eff_end_ns = int(end_dt.timestamp() * 1e9)
+    else:
+        eff_start_ns = start_ns
+        eff_end_ns = end_ns
 
     params = urllib.parse.urlencode(
         {
             "query": logql,
-            "start": str(int(start_dt.timestamp() * 1e9)),
-            "end": str(int(end_dt.timestamp() * 1e9)),
+            "start": str(eff_start_ns),
+            "end": str(eff_end_ns),
             "limit": str(limit),
             "direction": "backward",
         }
@@ -317,14 +457,77 @@ def query_loki(
     return records
 
 
+def query_loki_paginated(
+    loki_url: str,
+    logql: str,
+    hours: int = 24,
+    page_limit: int = 4000,
+    max_pages: int = 10,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Fetch records across multiple backward pages when a single Loki query hits `page_limit`."""
+    all_records: list[dict[str, Any]] = []
+    first_page = query_loki(loki_url, logql, hours=hours, limit=page_limit)
+    all_records.extend(first_page)
+
+    if len(first_page) < page_limit or max_pages <= 1:
+        return all_records, len(first_page) >= page_limit and max_pages <= 1
+
+    end_dt = datetime.now(tz=UTC)
+    window_start_ns = int((end_dt - timedelta(hours=max(1, hours))).timestamp() * 1e9)
+
+    def _oldest_ts_ns(page: list[dict[str, Any]]) -> int | None:
+        ts_ns_vals: list[int] = []
+        for item in page:
+            ts_str = item.get("_timestamp_utc")
+            if not ts_str:
+                continue
+            try:
+                ts_ns_vals.append(int(datetime.fromisoformat(str(ts_str)).timestamp() * 1e9))
+            except ValueError:
+                continue
+        return min(ts_ns_vals) if ts_ns_vals else None
+
+    prev_end_ns = int(end_dt.timestamp() * 1e9)
+    last_page = first_page
+    pages_fetched = 1
+
+    while pages_fetched < max_pages and len(last_page) >= page_limit:
+        oldest_ns = _oldest_ts_ns(last_page)
+        if oldest_ns is None:
+            return all_records, True
+        next_end_ns = min(oldest_ns - 1, prev_end_ns - 1)
+        if next_end_ns <= window_start_ns:
+            return all_records, False
+
+        page = query_loki(
+            loki_url,
+            logql,
+            hours=hours,
+            limit=page_limit,
+            start_ns=window_start_ns,
+            end_ns=next_end_ns,
+        )
+        if not page:
+            return all_records, False
+        all_records.extend(page)
+        prev_end_ns = next_end_ns
+        last_page = page
+        pages_fetched += 1
+
+    hit_cap = len(last_page) >= page_limit and pages_fetched >= max_pages
+    return all_records, hit_cap
+
+
 def cmd_summary(
     loki_url: str,
     hours: int,
     enrich_geoip: bool = True,
     interface_context: str = "",
     gateway_ips: str = "",
+    tier3_max_pages: int = 10,
+    resolve_ptr: bool = False,
 ) -> None:
-    """Print an aggregated security summary using per-tier LogQL queries to avoid Tier 3 truncation."""
+    """Print an aggregated security summary using per-tier LogQL queries with paginated Tier 3."""
     roles = parse_interface_context(interface_context)
     gateways = _parse_gateway_set(gateway_ips)
 
@@ -343,11 +546,20 @@ def cmd_summary(
     ai_records = query_loki(
         loki_url, '{app="pfsense", security_tier="ai_report"}', hours=hours, limit=50
     )
-    tier3_records = query_loki(
-        loki_url, '{app="pfsense", security_tier="tier_3_wan_blocked"}', hours=hours, limit=4000
+    tier3_records, tier3_truncated = query_loki_paginated(
+        loki_url,
+        '{app="pfsense", security_tier="tier_3_wan_blocked"}',
+        hours=hours,
+        page_limit=4000,
+        max_pages=max(1, tier3_max_pages),
     )
 
     dhcp_identities = _build_dhcp_identities(dhcp_records)
+    _apply_ptr_to_identities(
+        dhcp_identities,
+        [str(r.get("src_ip") or "") for r in tier1_records],
+        resolve_ptr=resolve_ptr,
+    )
 
     tier1_groups: dict[tuple[str, str, str, str, str, str, str, str], dict[str, Any]] = {}
     for r in tier1_records:
@@ -443,10 +655,26 @@ def cmd_summary(
         for r in ai_records
     ]
 
+    ts_values = [str(r["_timestamp_utc"]) for r in tier3_records if r.get("_timestamp_utc")]
+    from_ts = min(ts_values) if ts_values else None
+    to_ts = max(ts_values) if ts_values else None
+    hours_covered = 0.0
+    if from_ts and to_ts:
+        try:
+            hours_covered = round(
+                (datetime.fromisoformat(to_ts) - datetime.fromisoformat(from_ts)).total_seconds()
+                / 3600.0,
+                2,
+            )
+        except ValueError:
+            hours_covered = 0.0
+
     tier3_window = {
-        "from": tier3_records[-1].get("_timestamp_utc") if tier3_records else None,
-        "to": tier3_records[0].get("_timestamp_utc") if tier3_records else None,
-        "truncated_at_limit": len(tier3_records) >= 4000,
+        "from": from_ts,
+        "to": to_ts,
+        "hours_actually_covered": hours_covered,
+        "records_fetched": len(tier3_records),
+        "truncated_at_limit": tier3_truncated,
     }
 
     total_inspected = (
@@ -481,6 +709,7 @@ def cmd_inspect_ip(
     enrich_geoip: bool = True,
     interface_context: str = "",
     gateway_ips: str = "",
+    resolve_ptr: bool = False,
 ) -> None:
     """Inspect all firewall and authentication events involving a specific IP address."""
     roles = parse_interface_context(interface_context)
@@ -594,7 +823,8 @@ def cmd_inspect_ip(
 
     output = {
         "inspected_ip": ip_address,
-        "known_hostname": known_hostname,
+        "known_hostname": known_hostname
+        or (resolve_ptr_batch([safe_ip]).get(safe_ip, "") if resolve_ptr else ""),
         "known_mac": known_mac,
         "mac_vendor": lookup_mac_vendor(known_mac),
         "geoip": geoip_info,
@@ -620,6 +850,7 @@ def cmd_outbound(
     hours: int,
     interface_context: str = "",
     gateway_ips: str = "",
+    resolve_ptr: bool = False,
 ) -> None:
     """List and group all Tier 1 suspicious outbound or lateral movement events."""
     roles = parse_interface_context(interface_context)
@@ -632,6 +863,11 @@ def cmd_outbound(
 
     logql = '{app="pfsense", security_tier="tier_1_outbound_suspicious"}'
     records = query_loki(loki_url, logql, hours=hours, limit=2000)
+    _apply_ptr_to_identities(
+        dhcp_identities,
+        [str(r.get("src_ip") or "") for r in records],
+        resolve_ptr=resolve_ptr,
+    )
 
     grouped: dict[tuple[str, str, str, str, str, str], dict[str, Any]] = {}
     for r in records:
@@ -716,22 +952,32 @@ def cmd_ai_reports(loki_url: str, hours: int) -> None:
 
 
 def main() -> None:
+    hermes_env = _load_hermes_env_defaults()
+    default_loki_url = _get_setting("LOKI_URL", "http://localhost:3100", hermes_env)
+    default_iface_ctx = _get_setting("PFSENSE_INTERFACE_CONTEXT", "", hermes_env)
+    default_gw_ips = _get_setting("PFSENSE_GATEWAY_IPS", "", hermes_env)
+    default_resolve_ptr = _get_setting("PFSENSE_ENABLE_PTR", "false", hermes_env).strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+
     parser = argparse.ArgumentParser(
         description="Hermes Agent CLI tool for querying pfSense security telemetry in Grafana Loki."
     )
     parser.add_argument(
         "--loki-url",
-        default=os.getenv("LOKI_URL", "http://localhost:3100"),
-        help="Base URL of the Grafana Loki instance (default: $LOKI_URL or http://localhost:3100)",
+        default=default_loki_url,
+        help="Base URL of the Grafana Loki instance (default: $LOKI_URL, ~/.hermes/.env, or http://localhost:3100)",
     )
     parser.add_argument(
         "--interface-context",
-        default=os.getenv("PFSENSE_INTERFACE_CONTEXT", ""),
+        default=default_iface_ctx,
         help="Optional interface role/subnet mapping (iface:Label:CIDR,... or $PFSENSE_INTERFACE_CONTEXT)",
     )
     parser.add_argument(
         "--gateway-ips",
-        default=os.getenv("PFSENSE_GATEWAY_IPS", ""),
+        default=default_gw_ips,
         help="Optional comma-separated pfSense gateway IPs (or $PFSENSE_GATEWAY_IPS)",
     )
     parser.add_argument(
@@ -739,26 +985,67 @@ def main() -> None:
         action="store_true",
         help="Disable external GeoIP/ASN batch enrichment",
     )
+    parser.add_argument(
+        "--resolve-ptr",
+        action="store_true",
+        default=default_resolve_ptr,
+        help="Enable bounded-timeout Reverse DNS (PTR) fallback for internal IPs missing a DHCP hostname",
+    )
 
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     p_sum = subparsers.add_parser("summary", help="Get a 3-Tier security summary")
     p_sum.add_argument("--hours", type=int, default=24, help="Lookback window in hours (default: 24)")
-    p_sum.add_argument("--no-geoip", action="store_true", help="Disable GeoIP/ASN enrichment")
+    p_sum.add_argument(
+        "--tier3-max-pages",
+        type=int,
+        default=10,
+        help="Maximum Loki pages (4000 records/page) to fetch for Tier 3 summary (default: 10)",
+    )
+    p_sum.add_argument(
+        "--no-geoip",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Disable GeoIP/ASN enrichment",
+    )
+    p_sum.add_argument(
+        "--resolve-ptr",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Enable bounded Reverse DNS (PTR) fallback for internal IPs",
+    )
 
     p_ip = subparsers.add_parser("inspect-ip", help="Investigate a specific external or internal IP")
     p_ip.add_argument("ip", help="IPv4 or IPv6 address to investigate")
     p_ip.add_argument("--hours", type=int, default=168, help="Lookback window in hours (default: 168 / 7d)")
-    p_ip.add_argument("--no-geoip", action="store_true", help="Disable GeoIP/ASN enrichment")
+    p_ip.add_argument(
+        "--no-geoip",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Disable GeoIP/ASN enrichment",
+    )
+    p_ip.add_argument(
+        "--resolve-ptr",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Enable bounded Reverse DNS (PTR) fallback for internal IPs",
+    )
 
     p_out = subparsers.add_parser("outbound", help="List Tier 1 suspicious outbound LAN->WAN traffic")
     p_out.add_argument("--hours", type=int, default=24, help="Lookback window in hours (default: 24)")
+    p_out.add_argument(
+        "--resolve-ptr",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Enable bounded Reverse DNS (PTR) fallback for internal IPs",
+    )
 
     p_ai = subparsers.add_parser("ai-reports", help="List recent AI security assessments")
     p_ai.add_argument("--hours", type=int, default=72, help="Lookback window in hours (default: 72)")
 
     args = parser.parse_args()
     enrich_geoip = not getattr(args, "no_geoip", False)
+    resolve_ptr = bool(getattr(args, "resolve_ptr", False))
 
     if args.command == "summary":
         cmd_summary(
@@ -767,6 +1054,8 @@ def main() -> None:
             enrich_geoip=enrich_geoip,
             interface_context=args.interface_context,
             gateway_ips=args.gateway_ips,
+            tier3_max_pages=args.tier3_max_pages,
+            resolve_ptr=resolve_ptr,
         )
     elif args.command == "inspect-ip":
         cmd_inspect_ip(
@@ -776,6 +1065,7 @@ def main() -> None:
             enrich_geoip=enrich_geoip,
             interface_context=args.interface_context,
             gateway_ips=args.gateway_ips,
+            resolve_ptr=resolve_ptr,
         )
     elif args.command == "outbound":
         cmd_outbound(
@@ -783,6 +1073,7 @@ def main() -> None:
             args.hours,
             interface_context=args.interface_context,
             gateway_ips=args.gateway_ips,
+            resolve_ptr=resolve_ptr,
         )
     elif args.command == "ai-reports":
         cmd_ai_reports(args.loki_url, args.hours)

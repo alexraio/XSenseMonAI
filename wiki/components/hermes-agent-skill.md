@@ -30,11 +30,11 @@ To preserve the security isolation of the Hermes VLAN while granting read-only a
 
 Written exclusively with Python 3's standard library (`urllib.request`, `ipaddress`, `json`, `argparse`) so it runs on the Ubuntu VM without requiring `pip` packages:
 
-- **`summary --hours 24`**: Executes separate per-tier LogQL queries (`tier_0_dhcp_identity`, `tier_1_outbound_suspicious`, `tier_2_access_and_auth`, `ai_report`, `tier_3_wan_blocked`) so multi-day audits (`--hours 120` / `168`) are never truncated by Tier 3 WAN block volume. Returns grouped Tier 1 flows with interface labels, rule trackers, MAC vendors, and topology flags, plus Tier 3 GeoIP/ASN enrichment and `tier_3_window_covered_utc`.
+- **`summary --hours 24`**: Executes separate per-tier LogQL queries (`tier_0_dhcp_identity`, `tier_1_outbound_suspicious`, `tier_2_access_and_auth`, `ai_report`, `tier_3_wan_blocked`) with backward pagination on Tier 3 (`query_loki_paginated`, configurable via `--tier3-max-pages`, default `10` × 4,000 entries) so multi-day or high-volume audits cover the requested window without hitting Loki's 5,000-entry single-query limit. Returns grouped Tier 1 flows with interface labels, rule trackers, MAC vendors, and topology flags, plus Tier 3 GeoIP/ASN enrichment and `tier_3_window_covered_utc` (`from`, `to`, `hours_actually_covered`, `records_fetched`, `truncated_at_limit`).
 - **`inspect-ip <IP> --hours 168`**: Retrieves the 7-day activity timeline (including `interface`, `direction`, `rule_tracker`, `tcp_flags`), hit counts, targeted ports, `mac_vendor`, `interfaces_involved`, `rule_trackers_involved`, `source_outside_interface_subnet_hits`, `dst_is_firewall_gateway_hits`, and `geoip` attribution (RFC1918 addresses are classified locally without external calls).
 - **`outbound --hours 24`**: Lists raw events alongside `grouped_flows` aggregated by source, destination, port, interface, and rule tracker with DHCP/OUI identity and out-of-subnet / gateway hints.
 - **`ai-reports --hours 72`**: Retrieves the latest structured security assessments stored in Loki.
-- **`--interface-context` / `--gateway-ips` / `--no-geoip`**: Optional flags (defaulting to `$PFSENSE_INTERFACE_CONTEXT` and `$PFSENSE_GATEWAY_IPS`) for topology attribution and offline air-gapped execution.
+- **`--interface-context` / `--gateway-ips` / `--no-geoip` / `--resolve-ptr`**: Optional flags (falling back to OS env and `~/.hermes/.env` via `_load_hermes_env_defaults()`) for topology attribution, offline air-gapped execution (`--no-geoip` works either before or after the subcommand), and opt-in bounded-timeout Reverse DNS (`PTR`) lookups when pfSense uses `kea-dhcp4`.
 
 ---
 

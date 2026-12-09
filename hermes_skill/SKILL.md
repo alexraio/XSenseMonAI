@@ -21,15 +21,18 @@ Use this skill whenever the user asks to:
    # Optional topology context for human-readable interface labels and out-of-subnet detection:
    # PFSENSE_INTERFACE_CONTEXT=igb0:WAN:192.168.1.0/24,igb1:LAN:192.168.10.0/24,igb1.30:IoT:172.16.0.0/24
    # PFSENSE_GATEWAY_IPS=192.168.10.1,172.16.0.1
+   # Optional: set true on Kea DHCP networks to resolve internal hostnames via bounded PTR lookups:
+   # PFSENSE_ENABLE_PTR=true
    ```
+   *(The script automatically loads `~/.hermes/.env` as a fallback when variables are not already exported in the terminal environment; OS environment variables and CLI flags still take precedence.)*
 3. Ensure pfSense has a firewall rule on the Hermes VLAN interface allowing **TCP port 3100** from the Hermes Ubuntu VM IP to `<DOCKER_HOST_IP>`.
 
 ## Available Commands
 
-Run the script via terminal tool and parse its JSON output. Both `summary` and `inspect-ip` automatically enrich public IPs with **GeoIP country, city, ISP, and ASN** metadata via batch lookup (pass `--no-geoip` to disable external GeoIP resolution), and enrich internal IPs with **interface labels, pfSense rule trackers, offline MAC OUI vendor tags, and out-of-subnet / gateway flags** (configurable via `$PFSENSE_INTERFACE_CONTEXT` / `--interface-context` and `$PFSENSE_GATEWAY_IPS` / `--gateway-ips`):
+Run the script via terminal tool and parse its JSON output. Both `summary` and `inspect-ip` automatically enrich public IPs with **GeoIP country, city, ISP, and ASN** metadata via batch lookup (`--no-geoip` works either before or after the subcommand), and enrich internal IPs with **interface labels, pfSense rule trackers, offline MAC OUI vendor tags, and out-of-subnet / gateway flags** (configurable via `$PFSENSE_INTERFACE_CONTEXT` / `--interface-context` and `$PFSENSE_GATEWAY_IPS` / `--gateway-ips`). Pass `--resolve-ptr` (or set `PFSENSE_ENABLE_PTR=true`) for bounded-timeout Reverse DNS hostname lookups when pfSense uses `kea-dhcp4` (which logs MAC+IP without hostnames in `DHCP4_LEASE_ALLOC`).
 
-### 1. Overall Security Summary (Per-Tier Multi-Day Safe + GeoIP/ASN + Flow Context)
-Uses separate per-tier LogQL queries so multi-day lookups (`--hours 120` or `--hours 168`) never truncate Tier 1, Tier 2, or AI reports behind Tier 3 WAN block volume:
+### 1. Overall Security Summary (Per-Tier Multi-Day Safe + Tier 3 Pagination + GeoIP/ASN)
+Uses separate per-tier LogQL queries and backward pagination on Tier 3 (up to `--tier3-max-pages`, default `10` × 4,000 records) so multi-day lookups cover the requested window without hitting Loki's 5,000-entry single-query limit. Inspect `tier_3_window_covered_utc.hours_actually_covered` and `truncated_at_limit` to verify coverage:
 ```bash
 python3 ~/.hermes/skills/pfsense-security-monitor/query_pfsense_loki.py summary --hours 24
 ```

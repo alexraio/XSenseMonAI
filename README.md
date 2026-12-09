@@ -41,7 +41,7 @@ While XSenseMonAI was born with deep, native integration for **pfSense** and **O
 - **3-Tier Hybrid Security Monitoring**:
   - 🔴 **Tier 1 (`tier_1_outbound_suspicious`)**: Captures 100% of blocked outbound (`LAN/VLAN -> WAN`) connections, outbound traffic to non-standard ports, and blocked inter-VLAN lateral movement to detect compromised internal hosts, malware C2 callbacks, or data exfiltration.
   - 🟠 **Tier 2 (`tier_2_access_and_auth`)**: Captures 100% of pfSense authentication events (`sshd`, WebGUI `webConfigurator`, OpenVPN, WireGuard, IPsec) and inbound WAN `pass` connections.
-  - 🟡 **Tier 3 (`tier_3_wan_blocked`)**: Pre-aggregates repetitive inbound WAN `block` events in 60-second windows by `(src_ip, dst_port, proto)` using Vector's `reduce` transform—cutting storage and token noise by ~90% while preserving full statistical visibility (`hit_count`).
+  - 🟡 **Tier 3 (`tier_3_wan_blocked`)**: Pre-aggregates repetitive inbound WAN `block` events in 60-second windows by `(src_ip, dst_port, proto)` using Vector's `reduce` transform—cutting storage and token noise by ~90% on repetitive single-port floods while preserving full statistical visibility (`hit_count`). *(Note: distributed 1-packet-per-IP internet background scans across thousands of unique source IPs remain near 1:1 until aggregated per IP inside the Python Analyzer.)*
 - **Zero-Token Pre-Filter Engine**: The Python Analyzer queries Loki periodically (e.g. every 15 or 60 minutes) and evaluates thresholds locally. If only harmless Internet background noise is present, **0 LLM API tokens are spent**.
 - **Multi-Provider & Local LLM Support**:
   - **Cloud APIs**: Official **Anthropic** (`claude-3-5-sonnet`), **MiniMax** (`MiniMax-M3`, `MiniMax-M2.5`), and **OpenRouter** (`LLM_PROVIDER=openrouter`).
@@ -232,6 +232,8 @@ ANTHROPIC_MODEL=MiniMax-M3
 LLM_MAX_TOKENS=2500
 ```
 
+> **Note for Reasoning Models (`MiniMax-M3.1`, `MiniMax-M4`, Extended Thinking, DeepSeek-R1)**: Reasoning models spend part of `LLM_MAX_TOKENS` on internal thinking blocks before emitting the final JSON report. For cloud reasoning models, increase `LLM_MAX_TOKENS=8192` (or `16384`) and optionally set `LLM_REASONING_EFFORT=low|medium|high|xhigh|max` (leave unset for `MiniMax-M3` and non-reasoning models). If a response is empty or truncated at `max_tokens`, the analyzer fails fast and delivers the readable Telegram raw fallback alert instead of pushing an empty report.
+
 #### Option D: OpenRouter (Multi-Model Cloud Gateway)
 
 ```dotenv
@@ -252,7 +254,8 @@ LLM_MODEL=google/gemini-2.5-flash
 | `LLM_MODEL` | Model identifier loaded in your provider | `google/gemma-4-12b` or `MiniMax-M3` |
 | `LLM_STRUCTURED_OUTPUT` | Enforce OpenAI strict JSON schema (`json_schema`) | `true` |
 | `LLM_TIMEOUT_SECONDS` | HTTP inference timeout in seconds (increase for local models) | `90` (cloud) / `240` (local) |
-| `LLM_MAX_TOKENS` | Maximum completion tokens allocated to the AI report | `2500` |
+| `LLM_MAX_TOKENS` | Maximum completion tokens allocated to the AI report (raise to `8192`–`16384` for reasoning models) | `2500` |
+| `LLM_REASONING_EFFORT` | Optional reasoning depth (`low`, `medium`, `high`, `xhigh`, `max`) for `MiniMax-M3.1`/`M4`, Claude, OpenAI/OpenRouter; leave unset for `MiniMax-M3` | *(unset)* |
 | `AI_REPORT_LANGUAGE` | Language used by the AI exclusively for report fields | `Italian` |
 | `ENABLE_GEOIP` | Automatically enrich anomalous external IPs with Country, ISP, and ASN | `true` |
 | `MAX_PROMPT_ITEMS_PER_TIER` | Max number of top offenders included per security tier | `15` (or `5` for small models) |
@@ -329,7 +332,7 @@ docker compose exec analyzer python -m src.main --once --reset-dedup
    - **Remote log servers**: Enter `<DOCKER_HOST_IP>:5140` (e.g., `192.168.1.20:5140`).
    - **Remote Syslog Contents**: Check:
      - ✅ **Firewall Events**
-     - ✅ **DHCP service events** *(recommended: enables dynamic `Hostname ↔ MAC ↔ IP` tracking for Known Flows across DHCP renewals)*
+     - ✅ **DHCP service events** *(recommended: enables dynamic `Hostname ↔ MAC ↔ IP` tracking for Known Flows across DHCP renewals; with `kea-dhcp4`, `DHCP4_LEASE_ALLOC` logs provide `MAC ↔ IP` and hostnames are resolved via `ENABLE_PTR_FALLBACK=true`)*
      - ✅ **System Events** / **General**
      - ✅ **SSH Daemon** / **Authentication**
      - ✅ **VPN Events** (OpenVPN / WireGuard / IPsec, if used)
@@ -385,6 +388,8 @@ Add `LOKI_URL` to `~/.hermes/.env` on the Ubuntu VM:
 
 ```bash
 echo "LOKI_URL=http://<DOCKER_HOST_IP>:3100" >> ~/.hermes/.env
+# Optional: enable bounded PTR lookups when pfSense runs Kea DHCP (which omits hostnames in lease alloc logs)
+# echo "PFSENSE_ENABLE_PTR=true" >> ~/.hermes/.env
 ```
 
 Test connectivity directly from the Hermes Ubuntu VM:

@@ -20,7 +20,8 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import httpx
-from src.ai_analyst import AnthropicSOCAnalyst
+import pytest
+from src.ai_analyst import AnthropicSOCAnalyst, LLMResponseError
 from src.config import AppConfig
 from src.filter_engine import ZeroTokenFilterEngine
 from src.geoip import enrich_evaluation_with_geoip
@@ -930,6 +931,338 @@ def test_regression_double_nat_wan_rfc1918_bogon_reclassified_to_tier3(
     res_real = engine.evaluate(genuine_tier1, now, now)
     assert res_real.should_invoke_ai is True
     assert len(res_real.tier1_anomalies) == 2
+
+
+# ==============================================================================
+# 11. Regression: Empty/Truncated Reasoning Model Output Fails Fast (No Silent Empty Reports)
+# ==============================================================================
+def test_regression_empty_or_truncated_reasoning_model_fails_fast(tmp_path: Path) -> None:
+    """Reasoning models exhausting LLM_MAX_TOKENS must fail fast into raw fallback without pushing empty reports."""
+    cfg = AppConfig(
+        anthropic_api_key="test-minimax-key",
+        anthropic_base_url="https://api.minimax.io/anthropic",
+        anthropic_model="MiniMax-M4",
+        llm_max_tokens=2500,
+        telegram_bot_token="123456:ABC-DEF",
+        telegram_chat_id="123456789",
+        telegram_enable_raw_fallback=True,
+        loki_url="http://loki:3100",
+        state_file_path=tmp_path / "dedup_cache.json",
+    )
+    analyst = AnthropicSOCAnalyst(cfg)
+
+    # Case A: Thinking-only response exhausted max_tokens (no text blocks) -> must fail on 1st attempt
+    empty_thinking_resp = SimpleNamespace(
+        content=[SimpleNamespace(type="thinking", thinking="Long internal reasoning...")],
+        usage=SimpleNamespace(input_tokens=3000, output_tokens=2500),
+        stop_reason="max_tokens",
+    )
+    mock_client = MagicMock()
+    mock_client.messages.create.return_value = empty_thinking_resp
+    analyst.client = mock_client
+
+    now = datetime.now(tz=UTC)
+    loki = MagicMock(spec=LokiClient)
+    loki.fetch_pfsense_events.return_value = [
+        NormalizedLogEvent(
+            timestamp=now,
+            security_tier="tier_1_outbound_suspicious",
+            sub_type="outbound_blocked",
+            src_ip="192.168.1.50",
+            dst_ip="198.51.100.77",
+            dst_port="500",
+            proto="udp",
+            action="block",
+            hit_count=5,
+        )
+    ]
+    filter_engine = ZeroTokenFilterEngine(cfg)
+    notifier = MagicMock(spec=TelegramNotifier)
+
+    ok = run_analysis_cycle(cfg, loki, filter_engine, analyst, notifier)
+    assert ok is False
+    assert mock_client.messages.create.call_count == 1
+    loki.push_ai_report.assert_not_called()
+    notifier.send_ai_report.assert_not_called()
+    notifier.send_raw_fallback_alert.assert_called_once()
+
+    # Case B: Mid-JSON truncation -> must raise LLMResponseError instead of dumping raw JSON in executive_summary
+    with pytest.raises(LLMResponseError):
+        AnthropicSOCAnalyst._parse_json_response(
+            '{\n  "severity": "WARNING",\n  "title": "Truncated JSON',
+            stop_reason="max_tokens",
+        )
+
+    # Case C: Valid JSON structure with blank executive_summary -> must raise LLMResponseError
+    with pytest.raises(LLMResponseError):
+        AnthropicSOCAnalyst._parse_json_response(
+            json.dumps(
+                {
+                    "severity": "WARNING",
+                    "title": "Blank summary",
+                    "executive_summary": "   ",
+                    "key_findings": [],
+                    "recommended_actions": [],
+                    "suspicious_ips": [],
+                }
+            )
+        )
+
+
+# ==============================================================================
+# 12. Regression: Hermes Skill .env Fallback, --no-geoip Argparse & Tier 3 Pagination
+# ==============================================================================
+def test_regression_hermes_skill_env_no_geoip_order_and_pagination(
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: Any,
+) -> None:
+    """Verify ~/.hermes/.env fallback, --no-geoip flag placement, and Tier 3 pagination."""
+    import importlib.util
+    import sys
+
+    skill_path = REPO_ROOT / "hermes_skill" / "query_pfsense_loki.py"
+    spec = importlib.util.spec_from_file_location("query_pfsense_loki_reg", skill_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # 1. .env parsing and OS env precedence
+    env_file = tmp_path / "hermes.env"
+    env_file.write_text(
+        "# comment\n"
+        'LOKI_URL="http://192.168.10.20:3100"\n'
+        "export PFSENSE_GATEWAY_IPS='192.168.10.1'\n",
+        encoding="utf-8",
+    )
+    loaded = mod._load_hermes_env_defaults(env_file)
+    assert loaded["LOKI_URL"] == "http://192.168.10.20:3100"
+    assert loaded["PFSENSE_GATEWAY_IPS"] == "192.168.10.1"
+
+    monkeypatch.delenv("LOKI_URL", raising=False)
+    assert mod._get_setting("LOKI_URL", "http://localhost:3100", loaded) == "http://192.168.10.20:3100"
+    monkeypatch.setenv("LOKI_URL", "http://192.168.10.99:3100")
+    assert mod._get_setting("LOKI_URL", "http://localhost:3100", loaded) == "http://192.168.10.99:3100"
+
+    # 2. --no-geoip works both before and after subcommand
+    seen_enrich_flags: list[bool] = []
+
+    def fake_cmd_summary(
+        _url: str,
+        _hours: int,
+        enrich_geoip: bool = True,
+        **_kwargs: Any,
+    ) -> None:
+        seen_enrich_flags.append(enrich_geoip)
+
+    monkeypatch.setenv("HERMES_ENV_FILE", str(env_file))
+    with patch.object(mod, "cmd_summary", side_effect=fake_cmd_summary):
+        for argv in [
+            ["query_pfsense_loki.py", "--no-geoip", "summary", "--hours", "6"],
+            ["query_pfsense_loki.py", "summary", "--no-geoip", "--hours", "6"],
+            ["query_pfsense_loki.py", "summary", "--hours", "6"],
+        ]:
+            monkeypatch.setattr(sys, "argv", argv)
+            mod.main()
+
+    assert seen_enrich_flags == [False, False, True]
+
+    # 3. Tier 3 pagination covers multi-page windows and computes hours_actually_covered
+    page1 = [
+        {
+            "src_ip": "198.51.100.10",
+            "dst_port": "22",
+            "hit_count": 1,
+            "_timestamp_utc": "2026-12-09T12:00:00+00:00",
+        }
+    ] * 4000
+    page2 = [
+        {
+            "src_ip": "198.51.100.11",
+            "dst_port": "443",
+            "hit_count": 2,
+            "_timestamp_utc": "2026-12-08T18:00:00+00:00",
+        }
+    ]
+
+    def fake_query_loki(
+        _url: str,
+        logql: str,
+        hours: int = 24,
+        limit: int = 2000,
+        start_ns: int | None = None,
+        end_ns: int | None = None,
+    ) -> list[dict[str, Any]]:
+        if 'security_tier="tier_3_wan_blocked"' in logql:
+            return page2 if end_ns is not None else page1
+        return []
+
+    with patch.object(mod, "query_loki", side_effect=fake_query_loki):
+        mod.cmd_summary("http://loki:3100", hours=24, enrich_geoip=False)
+        out = json.loads(capsys.readouterr().out)
+
+    win = out["tier_3_window_covered_utc"]
+    assert win["records_fetched"] == 4001
+    assert win["truncated_at_limit"] is False
+    assert win["hours_actually_covered"] == 18.0
+
+
+# ==============================================================================
+# 13. Regression: Vector VRL Tier 1/2 raw_log Retention & WAN Broadcast Filter
+# ==============================================================================
+def test_regression_vector_yaml_retains_raw_log_and_filters_udp_broadcast() -> None:
+    """Verify Vector retains raw_log for Tier 1/2 and drops noisy UDP discovery/NetBIOS broadcasts."""
+    vector_yaml = (REPO_ROOT / "config" / "vector" / "vector.yaml").read_text(encoding="utf-8")
+    assert 'if security_tier == "tier_1_outbound_suspicious" || security_tier == "tier_2_access_and_auth"' in vector_yaml
+    assert "raw_log = raw" in vector_yaml
+    assert 'noisy_discovery_ports = ["137", "138", "1900", "5353"]' in vector_yaml
+    assert 'ends_with(dst_ip, ".255")' in vector_yaml
+
+
+# ==============================================================================
+# 14. Regression: Configurable Reasoning Effort (MiniMax-M3.1/M4 & OpenAI)
+# ==============================================================================
+def test_regression_reasoning_effort_config_and_multi_provider_payload(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """Verify LLM_REASONING_EFFORT / LLM_EFFORT config, payload injection, and 400 fallback."""
+    import anthropic
+
+    # 1. Default is empty (omitted for MiniMax-M3); LLM_EFFORT alias works; invalid raises ValueError
+    monkeypatch.delenv("LLM_REASONING_EFFORT", raising=False)
+    monkeypatch.delenv("LLM_EFFORT", raising=False)
+    default_cfg = AppConfig.from_env(tmp_path / "nonexistent.env")
+    assert default_cfg.llm_reasoning_effort == ""
+
+    monkeypatch.setenv("LLM_EFFORT", "HIGH")
+    alias_cfg = AppConfig.from_env(tmp_path / "nonexistent.env")
+    assert alias_cfg.llm_reasoning_effort == "high"
+
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "medium")
+    primary_cfg = AppConfig.from_env(tmp_path / "nonexistent.env")
+    assert primary_cfg.llm_reasoning_effort == "medium"
+
+    with pytest.raises(ValueError, match="Unsupported LLM_REASONING_EFFORT"):
+        AppConfig(llm_reasoning_effort="ultra", state_file_path=tmp_path / "dedup_err.json")
+
+    valid_json_text = json.dumps(
+        {
+            "severity": "INFO",
+            "title": "Effort Test",
+            "executive_summary": "Verified reasoning effort handling.",
+            "key_findings": ["All clear"],
+            "recommended_actions": [],
+            "suspicious_ips": [],
+        }
+    )
+    now = datetime.now(tz=UTC)
+    evaluation = FilterEvaluationResult(
+        window_start=now,
+        window_end=now,
+        should_invoke_ai=True,
+        trigger_reasons=["Effort test"],
+    )
+
+    # 2. Anthropic SDK path: omits output_config when empty, sends output_config={"effort": ...} when set
+    m3_cfg = _base_config(tmp_path)
+    m3_analyst = AnthropicSOCAnalyst(m3_cfg)
+    mock_m3_client = MagicMock()
+    mock_m3_client.messages.create.return_value = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text=valid_json_text)],
+        usage=SimpleNamespace(input_tokens=100, output_tokens=50),
+        stop_reason="end_turn",
+    )
+    m3_analyst.client = mock_m3_client
+    m3_analyst.analyze(evaluation)
+    assert "output_config" not in mock_m3_client.messages.create.call_args.kwargs
+
+    m4_cfg = AppConfig(
+        anthropic_api_key="test-minimax-key",
+        anthropic_base_url="https://api.minimax.io/anthropic",
+        anthropic_model="MiniMax-M4",
+        llm_max_tokens=8192,
+        llm_reasoning_effort="medium",
+        state_file_path=tmp_path / "dedup_m4.json",
+    )
+    m4_analyst = AnthropicSOCAnalyst(m4_cfg)
+    mock_m4_client = MagicMock()
+    mock_m4_client.messages.create.return_value = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text=valid_json_text)],
+        usage=SimpleNamespace(input_tokens=200, output_tokens=80),
+        stop_reason="end_turn",
+    )
+    m4_analyst.client = mock_m4_client
+    report_m4 = m4_analyst.analyze(evaluation)
+    assert mock_m4_client.messages.create.call_args.kwargs["output_config"] == {"effort": "medium"}
+    assert report_m4.title == "Effort Test"
+
+    # 3. Graceful HTTP 400 fallback when model rejects output_config (e.g. MiniMax-M3 with effort set)
+    bad_req = anthropic.BadRequestError(
+        "output_config is unsupported for this model",
+        response=httpx.Response(
+            400,
+            request=httpx.Request("POST", "https://api.minimax.io/anthropic/v1/messages"),
+        ),
+        body={"error": {"message": "output_config is unsupported"}},
+    )
+    ok_resp = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text=valid_json_text)],
+        usage=SimpleNamespace(input_tokens=120, output_tokens=40),
+        stop_reason="end_turn",
+    )
+    mock_fallback_client = MagicMock()
+    mock_fallback_client.messages.create.side_effect = [bad_req, ok_resp]
+    m4_analyst.client = mock_fallback_client
+    report_fb = m4_analyst.analyze(evaluation)
+    assert mock_fallback_client.messages.create.call_count == 2
+    assert "output_config" in mock_fallback_client.messages.create.call_args_list[0].kwargs
+    assert "output_config" not in mock_fallback_client.messages.create.call_args_list[1].kwargs
+    assert report_fb.title == "Effort Test"
+
+    # 4. Anthropic httpx fallback path sends output_config={"effort": "low"}
+    httpx_cfg = AppConfig(
+        anthropic_api_key="test-minimax-key",
+        anthropic_base_url="https://api.minimax.io/anthropic",
+        anthropic_model="MiniMax-M3.1",
+        llm_reasoning_effort="low",
+        state_file_path=tmp_path / "dedup_httpx.json",
+    )
+    httpx_analyst = AnthropicSOCAnalyst(httpx_cfg)
+    httpx_analyst.client = None
+    mock_httpx_resp = MagicMock()
+    mock_httpx_resp.status_code = 200
+    mock_httpx_resp.raise_for_status.return_value = None
+    mock_httpx_resp.json.return_value = {
+        "content": [{"type": "text", "text": valid_json_text}],
+        "usage": {"input_tokens": 90, "output_tokens": 35},
+        "stop_reason": "end_turn",
+    }
+    with patch("httpx.Client.post", return_value=mock_httpx_resp) as mock_post:
+        httpx_analyst.analyze(evaluation)
+    assert mock_post.call_args.kwargs["json"]["output_config"] == {"effort": "low"}
+
+    # 5. OpenAI-compatible path sends reasoning_effort="high" when set and omits when empty
+    oai_cfg = AppConfig(
+        llm_provider="openrouter",
+        llm_api_key="sk-or-v1-test",
+        llm_model="minimax/minimax-m4",
+        llm_reasoning_effort="high",
+        state_file_path=tmp_path / "dedup_oai.json",
+    )
+    oai_analyst = AnthropicSOCAnalyst(oai_cfg)
+    mock_oai_resp = MagicMock()
+    mock_oai_resp.status_code = 200
+    mock_oai_resp.raise_for_status.return_value = None
+    mock_oai_resp.json.return_value = {
+        "choices": [{"message": {"content": valid_json_text}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 110, "completion_tokens": 45},
+    }
+    with patch("httpx.Client.post", return_value=mock_oai_resp) as mock_oai_post:
+        oai_analyst.analyze(evaluation)
+    assert mock_oai_post.call_args.kwargs["json"]["reasoning_effort"] == "high"
+
+
 
 
 
