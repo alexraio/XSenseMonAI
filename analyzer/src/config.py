@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 
 SUPPORTED_LLM_PROVIDERS = {"anthropic", "ollama", "openai", "openrouter"}
 SUPPORTED_MONITORING_MODES = {"auto", "onboarding", "steady"}
+SUPPORTED_REASONING_EFFORTS = {"low", "medium", "high", "xhigh", "max"}
 DEFAULT_WAN_INTERFACES = "wan,igb0,em0,vtnet0,pppoe0,ix0,re0,igc0"
 
 
@@ -101,6 +102,7 @@ class AppConfig:
     llm_model: str = ""
     llm_timeout_seconds: float = 90.0
     llm_max_tokens: int = 2500
+    llm_reasoning_effort: str = ""
     llm_structured_output: bool = True
     openrouter_site_url: str = "https://github.com/alexraio/XSenseMonAI"
     openrouter_app_name: str = "PfsenseMon"
@@ -194,6 +196,14 @@ class AppConfig:
                 f"Unsupported MONITORING_MODE '{raw_mode}'. Must be one of: {sorted(SUPPORTED_MONITORING_MODES)}"
             )
         object.__setattr__(self, "monitoring_mode", raw_mode)
+
+        effort = (self.llm_reasoning_effort or "").strip().lower()
+        if effort and effort not in SUPPORTED_REASONING_EFFORTS:
+            raise ValueError(
+                f"Unsupported LLM_REASONING_EFFORT '{effort}'. "
+                f"Must be empty or one of: {sorted(SUPPORTED_REASONING_EFFORTS)}"
+            )
+        object.__setattr__(self, "llm_reasoning_effort", effort)
 
         if provider == "anthropic":
             effective_key = (self.anthropic_api_key or self.llm_api_key).strip()
@@ -303,6 +313,9 @@ class AppConfig:
             llm_model=raw_llm_model,
             llm_timeout_seconds=max(5.0, float(os.getenv("LLM_TIMEOUT_SECONDS", "90.0"))),
             llm_max_tokens=max(256, int(os.getenv("LLM_MAX_TOKENS", "2500"))),
+            llm_reasoning_effort=(
+                os.getenv("LLM_REASONING_EFFORT") or os.getenv("LLM_EFFORT") or ""
+            ).strip().lower(),
             llm_structured_output=structured_output,
             openrouter_site_url=os.getenv(
                 "OPENROUTER_SITE_URL", "https://github.com/alexraio/XSenseMonAI"

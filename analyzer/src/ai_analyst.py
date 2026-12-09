@@ -193,11 +193,9 @@ class AnthropicSOCAnalyst:
                 stop_reason: str | None = None
                 if self.config.llm_provider == "anthropic":
                     if self.client is not None:
-                        response = self.client.messages.create(
-                            model=self.config.llm_model,
-                            max_tokens=self.config.llm_max_tokens,
-                            system=system_prompt,
-                            messages=[{"role": "user", "content": user_message}],
+                        response = self._create_anthropic_message(
+                            system_prompt=system_prompt,
+                            user_message=user_message,
                         )
                         raw_text = ""
                         thinking_blocks = 0
@@ -267,6 +265,65 @@ class AnthropicSOCAnalyst:
             f"LLM analysis ({self.config.llm_provider}) failed after {max_retries} attempts: {last_error}"
         ) from last_error
 
+    @staticmethod
+    def _is_effort_rejection(err_text: str) -> bool:
+        """Return True when an HTTP 400 error indicates effort/output_config is unsupported."""
+        lowered = err_text.lower()
+        return any(
+            k in lowered
+            for k in ("output_config", "reasoning_effort", "effort", "unsupported", "unknown")
+        )
+
+    def _create_anthropic_message(self, system_prompt: str, user_message: str) -> Any:
+        """Call Anthropic SDK messages.create with optional output_config.effort and graceful fallback."""
+        assert self.client is not None
+        create_kwargs: dict[str, Any] = {
+            "model": self.config.llm_model,
+            "max_tokens": self.config.llm_max_tokens,
+            "system": system_prompt,
+            "messages": [{"role": "user", "content": user_message}],
+        }
+        if self.config.llm_reasoning_effort:
+            create_kwargs["output_config"] = {"effort": self.config.llm_reasoning_effort}
+
+        try:
+            return self.client.messages.create(**create_kwargs)
+        except TypeError as exc:
+            if "output_config" not in create_kwargs or "output_config" not in str(exc):
+                raise
+            # Older anthropic SDK versions accept custom fields via extra_body
+            extra_kwargs = dict(create_kwargs)
+            output_cfg = extra_kwargs.pop("output_config")
+            extra_kwargs["extra_body"] = {"output_config": output_cfg}
+            try:
+                return self.client.messages.create(**extra_kwargs)
+            except APIError as api_exc:
+                if getattr(api_exc, "status_code", None) == 400 and self._is_effort_rejection(
+                    str(api_exc)
+                ):
+                    logger.warning(
+                        "LLM endpoint rejected output_config.effort (%s); retrying without effort.",
+                        api_exc,
+                    )
+                    no_effort_kwargs = dict(create_kwargs)
+                    no_effort_kwargs.pop("output_config", None)
+                    return self.client.messages.create(**no_effort_kwargs)
+                raise
+        except APIError as exc:
+            if (
+                "output_config" in create_kwargs
+                and getattr(exc, "status_code", None) == 400
+                and self._is_effort_rejection(str(exc))
+            ):
+                logger.warning(
+                    "LLM endpoint rejected output_config.effort (%s); retrying without effort.",
+                    exc,
+                )
+                no_effort_kwargs = dict(create_kwargs)
+                no_effort_kwargs.pop("output_config", None)
+                return self.client.messages.create(**no_effort_kwargs)
+            raise
+
     def _call_via_httpx(
         self,
         system_prompt: str,
@@ -279,15 +336,31 @@ class AnthropicSOCAnalyst:
             "anthropic-version": "2023-06-01",
             "content-type": "application/json",
         }
-        body = {
+        body: dict[str, Any] = {
             "model": self.config.llm_model,
             "max_tokens": self.config.llm_max_tokens,
             "system": system_prompt,
             "messages": [{"role": "user", "content": user_message}],
         }
+        if self.config.llm_reasoning_effort:
+            body["output_config"] = {"effort": self.config.llm_reasoning_effort}
         endpoint = f"{self.config.llm_base_url.rstrip('/')}/v1/messages"
         with httpx.Client(timeout=self.config.llm_timeout_seconds) as client:
             resp = client.post(endpoint, headers=headers, json=body)
+            status_code = getattr(resp, "status_code", 200)
+            if (
+                isinstance(status_code, int)
+                and status_code == 400
+                and "output_config" in body
+                and self._is_effort_rejection(getattr(resp, "text", ""))
+            ):
+                logger.warning(
+                    "LLM endpoint rejected output_config.effort (%s); retrying without effort.",
+                    getattr(resp, "text", ""),
+                )
+                retry_body = dict(body)
+                retry_body.pop("output_config", None)
+                resp = client.post(endpoint, headers=headers, json=retry_body)
             resp.raise_for_status()
             data = resp.json()
         content_blocks = data.get("content", [])
@@ -341,6 +414,8 @@ class AnthropicSOCAnalyst:
                 {"role": "user", "content": user_message},
             ],
         }
+        if self.config.llm_reasoning_effort:
+            body["reasoning_effort"] = self.config.llm_reasoning_effort
         if self.config.llm_structured_output:
             body["response_format"] = {
                 "type": "json_schema",
@@ -356,22 +431,34 @@ class AnthropicSOCAnalyst:
             resp = client.post(endpoint, headers=headers, json=body)
             status_code = getattr(resp, "status_code", 200)
 
-            # Gracefully retry without response_format if provider rejects json_schema
-            if (
-                isinstance(status_code, int)
-                and status_code == 400
-                and "response_format" in body
-            ):
+            # Gracefully retry without response_format or reasoning_effort if provider rejects either
+            retry_body = dict(body)
+            for _ in range(2):
+                if not (isinstance(status_code, int) and status_code == 400):
+                    break
                 err_text = getattr(resp, "text", "")
-                if any(k in err_text.lower() for k in ("response_format", "schema", "unsupported")):
+                lowered = err_text.lower()
+                stripped = False
+                if "response_format" in retry_body and any(
+                    k in lowered for k in ("response_format", "schema", "unsupported")
+                ):
                     logger.warning(
                         "LLM endpoint rejected json_schema response_format (%s); retrying without structured output.",
                         err_text,
                     )
-                    retry_body = dict(body)
                     retry_body.pop("response_format", None)
-                    resp = client.post(endpoint, headers=headers, json=retry_body)
-                    status_code = getattr(resp, "status_code", 200)
+                    stripped = True
+                if "reasoning_effort" in retry_body and self._is_effort_rejection(err_text):
+                    logger.warning(
+                        "LLM endpoint rejected reasoning_effort (%s); retrying without reasoning_effort.",
+                        err_text,
+                    )
+                    retry_body.pop("reasoning_effort", None)
+                    stripped = True
+                if not stripped:
+                    break
+                resp = client.post(endpoint, headers=headers, json=retry_body)
+                status_code = getattr(resp, "status_code", 200)
 
             if isinstance(status_code, int) and status_code >= 400:
                 logger.error(

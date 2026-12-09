@@ -1119,5 +1119,150 @@ def test_regression_vector_yaml_retains_raw_log_and_filters_udp_broadcast() -> N
     assert 'ends_with(dst_ip, ".255")' in vector_yaml
 
 
+# ==============================================================================
+# 14. Regression: Configurable Reasoning Effort (MiniMax-M3.1/M4 & OpenAI)
+# ==============================================================================
+def test_regression_reasoning_effort_config_and_multi_provider_payload(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    """Verify LLM_REASONING_EFFORT / LLM_EFFORT config, payload injection, and 400 fallback."""
+    import anthropic
+
+    # 1. Default is empty (omitted for MiniMax-M3); LLM_EFFORT alias works; invalid raises ValueError
+    monkeypatch.delenv("LLM_REASONING_EFFORT", raising=False)
+    monkeypatch.delenv("LLM_EFFORT", raising=False)
+    default_cfg = AppConfig.from_env(tmp_path / "nonexistent.env")
+    assert default_cfg.llm_reasoning_effort == ""
+
+    monkeypatch.setenv("LLM_EFFORT", "HIGH")
+    alias_cfg = AppConfig.from_env(tmp_path / "nonexistent.env")
+    assert alias_cfg.llm_reasoning_effort == "high"
+
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "medium")
+    primary_cfg = AppConfig.from_env(tmp_path / "nonexistent.env")
+    assert primary_cfg.llm_reasoning_effort == "medium"
+
+    with pytest.raises(ValueError, match="Unsupported LLM_REASONING_EFFORT"):
+        AppConfig(llm_reasoning_effort="ultra", state_file_path=tmp_path / "dedup_err.json")
+
+    valid_json_text = json.dumps(
+        {
+            "severity": "INFO",
+            "title": "Effort Test",
+            "executive_summary": "Verified reasoning effort handling.",
+            "key_findings": ["All clear"],
+            "recommended_actions": [],
+            "suspicious_ips": [],
+        }
+    )
+    now = datetime.now(tz=UTC)
+    evaluation = FilterEvaluationResult(
+        window_start=now,
+        window_end=now,
+        should_invoke_ai=True,
+        trigger_reasons=["Effort test"],
+    )
+
+    # 2. Anthropic SDK path: omits output_config when empty, sends output_config={"effort": ...} when set
+    m3_cfg = _base_config(tmp_path)
+    m3_analyst = AnthropicSOCAnalyst(m3_cfg)
+    mock_m3_client = MagicMock()
+    mock_m3_client.messages.create.return_value = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text=valid_json_text)],
+        usage=SimpleNamespace(input_tokens=100, output_tokens=50),
+        stop_reason="end_turn",
+    )
+    m3_analyst.client = mock_m3_client
+    m3_analyst.analyze(evaluation)
+    assert "output_config" not in mock_m3_client.messages.create.call_args.kwargs
+
+    m4_cfg = AppConfig(
+        anthropic_api_key="test-minimax-key",
+        anthropic_base_url="https://api.minimax.io/anthropic",
+        anthropic_model="MiniMax-M4",
+        llm_max_tokens=8192,
+        llm_reasoning_effort="medium",
+        state_file_path=tmp_path / "dedup_m4.json",
+    )
+    m4_analyst = AnthropicSOCAnalyst(m4_cfg)
+    mock_m4_client = MagicMock()
+    mock_m4_client.messages.create.return_value = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text=valid_json_text)],
+        usage=SimpleNamespace(input_tokens=200, output_tokens=80),
+        stop_reason="end_turn",
+    )
+    m4_analyst.client = mock_m4_client
+    report_m4 = m4_analyst.analyze(evaluation)
+    assert mock_m4_client.messages.create.call_args.kwargs["output_config"] == {"effort": "medium"}
+    assert report_m4.title == "Effort Test"
+
+    # 3. Graceful HTTP 400 fallback when model rejects output_config (e.g. MiniMax-M3 with effort set)
+    bad_req = anthropic.BadRequestError(
+        "output_config is unsupported for this model",
+        response=httpx.Response(
+            400,
+            request=httpx.Request("POST", "https://api.minimax.io/anthropic/v1/messages"),
+        ),
+        body={"error": {"message": "output_config is unsupported"}},
+    )
+    ok_resp = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text=valid_json_text)],
+        usage=SimpleNamespace(input_tokens=120, output_tokens=40),
+        stop_reason="end_turn",
+    )
+    mock_fallback_client = MagicMock()
+    mock_fallback_client.messages.create.side_effect = [bad_req, ok_resp]
+    m4_analyst.client = mock_fallback_client
+    report_fb = m4_analyst.analyze(evaluation)
+    assert mock_fallback_client.messages.create.call_count == 2
+    assert "output_config" in mock_fallback_client.messages.create.call_args_list[0].kwargs
+    assert "output_config" not in mock_fallback_client.messages.create.call_args_list[1].kwargs
+    assert report_fb.title == "Effort Test"
+
+    # 4. Anthropic httpx fallback path sends output_config={"effort": "low"}
+    httpx_cfg = AppConfig(
+        anthropic_api_key="test-minimax-key",
+        anthropic_base_url="https://api.minimax.io/anthropic",
+        anthropic_model="MiniMax-M3.1",
+        llm_reasoning_effort="low",
+        state_file_path=tmp_path / "dedup_httpx.json",
+    )
+    httpx_analyst = AnthropicSOCAnalyst(httpx_cfg)
+    httpx_analyst.client = None
+    mock_httpx_resp = MagicMock()
+    mock_httpx_resp.status_code = 200
+    mock_httpx_resp.raise_for_status.return_value = None
+    mock_httpx_resp.json.return_value = {
+        "content": [{"type": "text", "text": valid_json_text}],
+        "usage": {"input_tokens": 90, "output_tokens": 35},
+        "stop_reason": "end_turn",
+    }
+    with patch("httpx.Client.post", return_value=mock_httpx_resp) as mock_post:
+        httpx_analyst.analyze(evaluation)
+    assert mock_post.call_args.kwargs["json"]["output_config"] == {"effort": "low"}
+
+    # 5. OpenAI-compatible path sends reasoning_effort="high" when set and omits when empty
+    oai_cfg = AppConfig(
+        llm_provider="openrouter",
+        llm_api_key="sk-or-v1-test",
+        llm_model="minimax/minimax-m4",
+        llm_reasoning_effort="high",
+        state_file_path=tmp_path / "dedup_oai.json",
+    )
+    oai_analyst = AnthropicSOCAnalyst(oai_cfg)
+    mock_oai_resp = MagicMock()
+    mock_oai_resp.status_code = 200
+    mock_oai_resp.raise_for_status.return_value = None
+    mock_oai_resp.json.return_value = {
+        "choices": [{"message": {"content": valid_json_text}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 110, "completion_tokens": 45},
+    }
+    with patch("httpx.Client.post", return_value=mock_oai_resp) as mock_oai_post:
+        oai_analyst.analyze(evaluation)
+    assert mock_oai_post.call_args.kwargs["json"]["reasoning_effort"] == "high"
+
+
+
 
 

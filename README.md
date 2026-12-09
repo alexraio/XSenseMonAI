@@ -232,7 +232,7 @@ ANTHROPIC_MODEL=MiniMax-M3
 LLM_MAX_TOKENS=2500
 ```
 
-> **Note for Reasoning Models (`MiniMax-M4`, Extended Thinking, DeepSeek-R1)**: Reasoning models spend part of `LLM_MAX_TOKENS` on internal thinking blocks before emitting the final JSON report. For cloud reasoning models, increase `LLM_MAX_TOKENS=8192` (or `16384`) so the output is never truncated mid-reasoning; if a response is empty or truncated at `max_tokens`, the analyzer fails fast and delivers the readable Telegram raw fallback alert instead of pushing an empty report.
+> **Note for Reasoning Models (`MiniMax-M3.1`, `MiniMax-M4`, Extended Thinking, DeepSeek-R1)**: Reasoning models spend part of `LLM_MAX_TOKENS` on internal thinking blocks before emitting the final JSON report. For cloud reasoning models, increase `LLM_MAX_TOKENS=8192` (or `16384`) and optionally set `LLM_REASONING_EFFORT=low|medium|high|xhigh|max` (leave unset for `MiniMax-M3` and non-reasoning models). If a response is empty or truncated at `max_tokens`, the analyzer fails fast and delivers the readable Telegram raw fallback alert instead of pushing an empty report.
 
 #### Option D: OpenRouter (Multi-Model Cloud Gateway)
 
@@ -255,6 +255,7 @@ LLM_MODEL=google/gemini-2.5-flash
 | `LLM_STRUCTURED_OUTPUT` | Enforce OpenAI strict JSON schema (`json_schema`) | `true` |
 | `LLM_TIMEOUT_SECONDS` | HTTP inference timeout in seconds (increase for local models) | `90` (cloud) / `240` (local) |
 | `LLM_MAX_TOKENS` | Maximum completion tokens allocated to the AI report (raise to `8192`–`16384` for reasoning models) | `2500` |
+| `LLM_REASONING_EFFORT` | Optional reasoning depth (`low`, `medium`, `high`, `xhigh`, `max`) for `MiniMax-M3.1`/`M4`, Claude, OpenAI/OpenRouter; leave unset for `MiniMax-M3` | *(unset)* |
 | `AI_REPORT_LANGUAGE` | Language used by the AI exclusively for report fields | `Italian` |
 | `ENABLE_GEOIP` | Automatically enrich anomalous external IPs with Country, ISP, and ASN | `true` |
 | `MAX_PROMPT_ITEMS_PER_TIER` | Max number of top offenders included per security tier | `15` (or `5` for small models) |

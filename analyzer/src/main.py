@@ -409,13 +409,14 @@ def main() -> int:
     interval_sec = config.analysis_interval_minutes * 60
     scheduler_state = SchedulerState(config.scheduler_state_path)
     logger.info(
-        "PfsenseMon Analyzer daemon started (interval=%dm, max_catchup=%dm, mode=%s, onboarding_hours=%dh, provider=%s, model=%s, api_base=%s, geoip=%s, loki=%s)",
+        "PfsenseMon Analyzer daemon started (interval=%dm, max_catchup=%dm, mode=%s, onboarding_hours=%dh, provider=%s, model=%s, effort=%s, api_base=%s, geoip=%s, loki=%s)",
         config.analysis_interval_minutes,
         config.max_catchup_minutes,
         config.monitoring_mode,
         config.onboarding_duration_hours,
         config.llm_provider,
         config.llm_model,
+        config.llm_reasoning_effort or "default",
         config.llm_base_url,
         config.enable_geoip,
         config.loki_url,
