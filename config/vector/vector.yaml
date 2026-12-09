@@ -136,6 +136,12 @@ transforms:
           dst_is_private = (d10 == true) || (d172 == true) || (d192 == true) || (d127 == true)
         }
 
+        # Drop noisy UDP discovery/NetBIOS broadcast chatter (including Double-NAT upstream router broadcasts on WAN)
+        noisy_discovery_ports = ["137", "138", "1900", "5353"]
+        if proto == "udp" && includes(noisy_discovery_ports, dst_port) && (ends_with(dst_ip, ".255") || (src_is_private && dst_is_private)) {
+          abort
+        }
+
         env_wl, env_err = get_env_var("WHITELIST_OUTBOUND_PORTS")
         wl_str = if env_err == null { env_wl } else { "53,80,123,443,465,587,853,993,51820,1194" }
         whitelist_ports = split(wl_str, ",")
@@ -194,6 +200,11 @@ transforms:
           }
         } else {
           abort
+        }
+
+        # Retain original raw syslog line for high-signal Tier 1 and Tier 2 events (omit on Tier 3 to save storage)
+        if security_tier == "tier_1_outbound_suspicious" || security_tier == "tier_2_access_and_auth" {
+          raw_log = raw
         }
       } else if contains(raw, "DHCPACK") || contains(raw, "DHCPRELEASE") || contains(raw, "DHCP4_LEASE_ALLOC") || contains(raw, "DHCP4_LEASE_RELEASE") {
         # ----------------------------------------------------------------------

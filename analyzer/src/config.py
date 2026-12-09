@@ -100,7 +100,7 @@ class AppConfig:
     llm_base_url: str = ""
     llm_model: str = ""
     llm_timeout_seconds: float = 90.0
-    llm_max_tokens: int = 1500
+    llm_max_tokens: int = 2500
     llm_structured_output: bool = True
     openrouter_site_url: str = "https://github.com/alexraio/XSenseMonAI"
     openrouter_app_name: str = "PfsenseMon"
@@ -302,7 +302,7 @@ class AppConfig:
             llm_base_url=raw_llm_base,
             llm_model=raw_llm_model,
             llm_timeout_seconds=max(5.0, float(os.getenv("LLM_TIMEOUT_SECONDS", "90.0"))),
-            llm_max_tokens=max(256, int(os.getenv("LLM_MAX_TOKENS", "1500"))),
+            llm_max_tokens=max(256, int(os.getenv("LLM_MAX_TOKENS", "2500"))),
             llm_structured_output=structured_output,
             openrouter_site_url=os.getenv(
                 "OPENROUTER_SITE_URL", "https://github.com/alexraio/XSenseMonAI"

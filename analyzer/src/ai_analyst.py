@@ -27,6 +27,10 @@ from .models import AISecurityReport, FilterEvaluationResult
 logger = logging.getLogger(__name__)
 
 
+class LLMResponseError(RuntimeError):
+    """Non-retryable error raised when the LLM returns an empty, truncated, or unparseable JSON report."""
+
+
 SYSTEM_PROMPT_TEMPLATE = """You are a Senior Network Security & SOC Analyst monitoring a pfSense firewall.
 You receive pre-aggregated telemetry across 3 Security Tiers:
 1. Tier 1 (`tier1_anomalies`): Outbound traffic from internal LAN/VLAN hosts towards the public WAN that was either BLOCKED by the firewall or directed to UNCOMMON ports, plus blocked internal lateral movement. This is the highest priority signal (potential malware, C2 callback, compromised IoT/host, or policy violation).
@@ -35,7 +39,7 @@ You receive pre-aggregated telemetry across 3 Security Tiers:
 
 Note: External IP entries may include `dst_geoip` or `src_geoip` metadata (`country`, `country_code`, `city`, `isp`, `asn`). Incorporate relevant geographical and ASN/ISP context into your findings.
 Internal IP entries may also include `src_host`, `src_mac`, `src_mac_vendor`, `dst_host`, `dst_mac`, and `dst_mac_vendor` resolved from DHCP leases, Reverse DNS, and IEEE OUI lookup. When present, always mention the device hostname/MAC/vendor alongside its IP in `key_findings` and `recommended_actions`.
-Tier 1 and Tier 2 entries may also include `interfaces`, `interface_labels`, `directions`, and `rule_trackers` (the pfSense interface, traffic direction, and firewall rule ID that matched). Always reference the interface/role and rule tracker when available.
+Tier 1 and Tier 2 entries may also include `interfaces`, `interface_labels`, `directions`, and `rule_trackers` (the pfSense interface, traffic direction, and firewall rule ID that matched). Always reference the interface/role and rule tracker when available. Note that in pfSense `filterlog`, `direction="in"` indicates packet ingress onto the listed interface (e.g., LAN/VLAN packets entering the firewall before outbound routing), so treat `sub_type` (`outbound_blocked`, `internal_lateral_blocked`, `wan_inbound_block`) as the primary flow-direction indicator.
 If `source_outside_interface_subnet` is `true` for a small number of blocked inbound packets on a LAN/VLAN interface (e.g. 1-5 hits blocked by `Default deny IPv4` `1000000103`), explain that this pattern is most commonly caused by a transient client VPN transition (e.g. Surfshark, WireGuard, OpenVPN, IKEv2), a mobile-to-Wi-Fi network handover, or a bridged VM/container with a stale IP rather than confirmed lateral malware; cite the interface and expected subnet, and keep severity proportional (`INFO` or `WARNING` for isolated low-volume hits).
 If `dst_is_firewall_gateway` is `true`, explicitly identify `dst_ip` as the pfSense firewall/gateway itself rather than an unknown internal server.
 Each Tier 1 entry also includes `src_ports` (the source port(s) used on the internal host) alongside `dst_port`. Always inspect `src_ports`: if an internal host originates traffic from a fixed, well-known P2P/DHT or daemon port (e.g. `6881/UDP` for BitTorrent Mainline DHT, `51820/UDP` for WireGuard, or `123/UDP` for NTP) towards random high destination ports across residential ISPs, identify it accurately as P2P/DHT peer discovery or service chatter blocked by firewall/pfBlockerNG rules rather than a malware C2 callback.
@@ -186,6 +190,7 @@ class AnthropicSOCAnalyst:
         last_error: Exception | None = None
         for attempt in range(1, max_retries + 1):
             try:
+                stop_reason: str | None = None
                 if self.config.llm_provider == "anthropic":
                     if self.client is not None:
                         response = self.client.messages.create(
@@ -195,23 +200,42 @@ class AnthropicSOCAnalyst:
                             messages=[{"role": "user", "content": user_message}],
                         )
                         raw_text = ""
+                        thinking_blocks = 0
+                        text_blocks = 0
                         for block in response.content:
-                            if getattr(block, "type", "text") == "text" and hasattr(block, "text"):
+                            block_type = getattr(block, "type", "text")
+                            if block_type == "text" and hasattr(block, "text"):
                                 raw_text += block.text
+                                text_blocks += 1
+                            elif block_type in {"thinking", "redacted_thinking"}:
+                                thinking_blocks += 1
                         in_tokens = getattr(response.usage, "input_tokens", 0)
                         out_tokens = getattr(response.usage, "output_tokens", 0)
+                        stop_reason = getattr(response, "stop_reason", None)
+                        if stop_reason == "max_tokens" or (not raw_text.strip() and thinking_blocks > 0):
+                            logger.warning(
+                                "LLM response hit token limit or exhausted budget in reasoning "
+                                "(model=%s, stop_reason=%s, thinking_blocks=%d, text_blocks=%d, "
+                                "output_tokens=%d, llm_max_tokens=%d). Consider raising LLM_MAX_TOKENS (e.g. 8192+).",
+                                self.config.llm_model,
+                                stop_reason,
+                                thinking_blocks,
+                                text_blocks,
+                                out_tokens,
+                                self.config.llm_max_tokens,
+                            )
                     else:
-                        raw_text, in_tokens, out_tokens = self._call_via_httpx(
+                        raw_text, in_tokens, out_tokens, stop_reason = self._call_via_httpx(
                             system_prompt=system_prompt,
                             user_message=user_message,
                         )
                 else:
-                    raw_text, in_tokens, out_tokens = self._call_openai_compatible(
+                    raw_text, in_tokens, out_tokens, stop_reason = self._call_openai_compatible(
                         system_prompt=system_prompt,
                         user_message=user_message,
                     )
 
-                report = self._parse_json_response(raw_text)
+                report = self._parse_json_response(raw_text, stop_reason=stop_reason)
                 report.model_used = self.config.llm_model
                 report.input_tokens = in_tokens
                 report.output_tokens = out_tokens
@@ -247,7 +271,7 @@ class AnthropicSOCAnalyst:
         self,
         system_prompt: str,
         user_message: str,
-    ) -> tuple[str, int, int]:
+    ) -> tuple[str, int, int, str | None]:
         """Direct HTTP fallback to Anthropic/MiniMax Messages API (/v1/messages)."""
         headers = {
             "x-api-key": self.config.llm_api_key,
@@ -266,17 +290,37 @@ class AnthropicSOCAnalyst:
             resp = client.post(endpoint, headers=headers, json=body)
             resp.raise_for_status()
             data = resp.json()
+        content_blocks = data.get("content", [])
         raw_text = "".join(
-            block.get("text", "") for block in data.get("content", []) if block.get("type") == "text"
+            block.get("text", "") for block in content_blocks if block.get("type") == "text"
         )
+        thinking_blocks = sum(
+            1 for block in content_blocks if block.get("type") in {"thinking", "redacted_thinking"}
+        )
+        text_blocks = sum(1 for block in content_blocks if block.get("type") == "text")
         usage = data.get("usage", {})
-        return raw_text, int(usage.get("input_tokens", 0)), int(usage.get("output_tokens", 0))
+        in_tokens = int(usage.get("input_tokens", 0))
+        out_tokens = int(usage.get("output_tokens", 0))
+        stop_reason = data.get("stop_reason")
+        if stop_reason == "max_tokens" or (not raw_text.strip() and thinking_blocks > 0):
+            logger.warning(
+                "LLM HTTP response hit token limit or exhausted budget in reasoning "
+                "(model=%s, stop_reason=%s, thinking_blocks=%d, text_blocks=%d, "
+                "output_tokens=%d, llm_max_tokens=%d). Consider raising LLM_MAX_TOKENS (e.g. 8192+).",
+                self.config.llm_model,
+                stop_reason,
+                thinking_blocks,
+                text_blocks,
+                out_tokens,
+                self.config.llm_max_tokens,
+            )
+        return raw_text, in_tokens, out_tokens, stop_reason
 
     def _call_openai_compatible(
         self,
         system_prompt: str,
         user_message: str,
-    ) -> tuple[str, int, int]:
+    ) -> tuple[str, int, int, str | None]:
         """Call OpenAI-compatible /v1/chat/completions endpoint (Ollama, OpenAI, LM Studio, OpenRouter)."""
         token = self.config.llm_api_key or "ollama"
         headers: dict[str, str] = {
@@ -340,7 +384,9 @@ class AnthropicSOCAnalyst:
             data = resp.json()
 
         choices = data.get("choices") or []
-        message = choices[0].get("message", {}) if choices else {}
+        choice = choices[0] if choices else {}
+        message = choice.get("message", {})
+        stop_reason = choice.get("finish_reason")
         content = message.get("content", "")
         if isinstance(content, list):
             raw_text = "".join(
@@ -357,16 +403,24 @@ class AnthropicSOCAnalyst:
         usage = data.get("usage") or {}
         in_tokens = int(usage.get("prompt_tokens", usage.get("input_tokens", 0)))
         out_tokens = int(usage.get("completion_tokens", usage.get("output_tokens", 0)))
-        return raw_text, in_tokens, out_tokens
+        return raw_text, in_tokens, out_tokens, stop_reason
 
     @staticmethod
-    def _parse_json_response(raw_text: str) -> AISecurityReport:
+    def _parse_json_response(
+        raw_text: str, stop_reason: str | None = None
+    ) -> AISecurityReport:
         """Extract and validate JSON object from LLM response text (stripping <think> blocks if present)."""
-        # Strip reasoning <think>...</think> blocks emitted by DeepSeek/Qwen/local reasoning models
+        # Strip reasoning <think>...</think> blocks (including unclosed trailing <think> blocks on truncation)
         cleaned = re.sub(
             r"<think>.*?</think>",
             "",
             raw_text,
+            flags=re.DOTALL | re.IGNORECASE,
+        )
+        cleaned = re.sub(
+            r"<think>.*$",
+            "",
+            cleaned,
             flags=re.DOTALL | re.IGNORECASE,
         ).strip()
 
@@ -382,8 +436,23 @@ class AnthropicSOCAnalyst:
 
         try:
             data = json.loads(cleaned)
-            return AISecurityReport.model_validate(data)
+            report = AISecurityReport.model_validate(data)
+            if not (report.executive_summary or "").strip():
+                raise LLMResponseError(
+                    "LLM returned a JSON report with an empty executive_summary."
+                )
+            return report
+        except LLMResponseError:
+            raise
         except (json.JSONDecodeError, ValueError, TypeError) as exc:
+            if (
+                not cleaned
+                or stop_reason in {"max_tokens", "length"}
+                or cleaned.lstrip().startswith("{")
+            ):
+                raise LLMResponseError(
+                    f"LLM returned empty or truncated JSON response (stop_reason={stop_reason}): {exc}"
+                ) from exc
             logger.warning(
                 "Failed to parse strict JSON from LLM response (%s); using fallback wrapper.",
                 exc,
@@ -391,7 +460,7 @@ class AnthropicSOCAnalyst:
             return AISecurityReport(
                 severity="WARNING",
                 title="pfSense AI Security Analysis",
-                executive_summary=cleaned[:800] or raw_text[:800],
+                executive_summary=cleaned[:800],
                 key_findings=[],
                 recommended_actions=[],
                 suspicious_ips=[],
