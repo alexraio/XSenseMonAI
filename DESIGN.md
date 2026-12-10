@@ -399,3 +399,26 @@ Every endpoint event shipped to Vector `POST /v1/events` (gzipped JSON array or 
 - **Windows Native Collectors (`agent/internal/collectors/*_windows*.go`)**: Replaced Milestone 1 stubs with full Event Log polling (`wevtutil qe` with startup `EventRecordID` cursor and edge PowerShell `4104` filtering), Registry Run (`HKLM`/`HKCU`) + non-Microsoft Scheduled Task persistence diffing, and `netstat -ano` + `Win32_Process` (`tasklist` fallback) socket attribution.
 - **OS Service Installers (`agent/install/`)**: Added production installers and templates for macOS (`LaunchDaemon`), Linux (`systemd` read-only hardened unit), QNAP NAS (Container Station Compose + native static installer), and Windows (`install.ps1` `NT AUTHORITY\SYSTEM` task).
 - **CI Matrix (`.github/workflows/ci.yml`)**: Added `go-agent-test-and-build` job running `go vet`, `go test`, 5-target static cross-compilation, installer shell syntax checks, and `agent/Dockerfile.qnap` build verification.
+
+---
+
+## 12. AVM FRITZ!Box Standalone Monitoring Architecture (`feature/fritzbox-monitoring`)
+
+### 12.1 Understanding Lock & Design Decisions
+- **Standalone Mode (`ROUTER_SOURCE=fritzbox`)**: Designed as an alternative router backend for home networks using an AVM FRITZ!Box without pfSense. Completely decoupled from `ROUTER_SOURCE=pfsense` while remaining natively compatible (opt-in at zero overhead) with the Go Endpoint Auditing Agent (`{app="endpoint_audit"}`).
+- **Official TR-064 API Acquisition (`fritzconnection`)**: Because stock FRITZ!OS does not support remote syslog forwarding or packet-level `filterlog` exports, telemetry is polled periodically (30–60s) over official TR-064 HTTPS (`49443`) / HTTP (`49000`) using a dedicated read-only FRITZ!Box user. Avoids fragile unofficial WebGUI scraping (`data.lua`) and heavy remote packet captures (`capture.lua`).
+- **4 Security Pillars + State-Diff Engine (`fritzbox-collector/`)**:
+  1. **System Event Log (`DeviceInfo:1 -> GetDeviceLog`)**: Cross-poll watermark hashing + multi-language (`DE` / `IT` / `EN`) parser covering WebGUI/TR-064 login failures, WireGuard/IPSec VPN events, Wi-Fi auth failures, Guest Wi-Fi joins, configuration changes, firmware updates, and DSL/PPPoE/WAN disruptions.
+  2. **Device Inventory State-Diff (`Hosts:1`)**: Silent first-run baseline (`device_baseline`, 0 LLM tokens), followed by delta alerts on unseen LAN/Wi-Fi (`device_new`) and Guest Wi-Fi (`guest_device_new`) MAC addresses, plus automatic `DeviceIdentityStore` updates and IEEE OUI vendor tagging.
+  3. **Exposure & Security Posture State-Diff (`WANPPPConnection`/`WANIPConnection`, `X_AVM-DE_RemoteAccess`, `UserInterface`)**: Silent first-run baseline (`port_mapping_baseline`, `posture_baseline`), followed by immediate delta alerts on new/modified Port Forwarding (`port_mapping_added`/`changed`), dynamic UPnP/PCP openings (`upnp_port_opened`), DMZ/Exposed Host changes (`dmz_exposed_host_changed`), remote HTTPS/MyFRITZ! activation (`remote_access_changed`), and pending firmware updates (`firmware_update_available`).
+  4. **WAN Health, Public IP & Sustained Upload Spikes (`WANCommonInterfaceConfig:1`)**: Emits `wan_telemetry` samples for Grafana throughput panels (0 LLM tokens), detects WAN link drops/public IP transitions, and flags sustained upload bandwidth spikes (`upload_traffic_spike`) only after `FRITZBOX_SPIKE_CONSECUTIVE_POLLS` consecutive polls above threshold (with wraparound/reboot counter reset protection).
+- **Zero-Token Filtering, Known Rules & Isolated Homelab Testing**:
+  - `FritzBoxFilterEngine` + `KnownFritzBoxRulesStore` (`config/known_fritzbox_rules.json` with glob, MAC/IP/port, UPnP description, and overnight UTC `time_window_utc` matching + copy-pasteable Telegram suppression snippets).
+  - `docker-compose.fritzbox.yml` + `.env.fritzbox.example` allow running an isolated `fritzboxmon` stack on alternate ports (`3101`, `5143`, `5144`) alongside an active `pfSenseMon` deployment.
+
+| Decision | Choice | Alternative Rejected | Rationale |
+|---|---|---|---|
+| **D31** | **Standalone `ROUTER_SOURCE=fritzbox` mode** | Hybrid FRITZ!Box+pfSense correlation only | Serves home users with only a FRITZ!Box while allowing safe isolated homelab testing against a DMZ FRITZ!Box without touching production pfSenseMon. |
+| **D32** | **Official TR-064 polling (`fritzconnection`)** | Remote `capture.lua` or `data.lua` scraping | 100% compatible with stock FRITZ!OS across DSL/Cable/Fiber models, low CPU impact on devices like 7530, resilient to firmware updates. |
+| **D33** | **Dedicated `fritzbox-collector` container -> Vector `TCP 5143` (`/v1/fritzbox`) -> Loki `{app="fritzbox"}`** | Embedding polling inside `analyzer/` | Decouples 60s continuous telemetry collection (for Grafana/Hermes) from periodic AI analysis windows and keeps Vector as the single fail-closed Bearer ingestion gateway. |
+| **D34** | **Automatic First-Run Baseline + `known_fritzbox_rules.json`** | Full initial AI posture audit or env-only exclusions | Prevents alert storms on existing LAN devices, DMZ rules, and ISP Zwangstrennung while giving one-tap Telegram suppression UX. |

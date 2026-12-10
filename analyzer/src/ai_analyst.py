@@ -69,6 +69,38 @@ CRITICAL: Do not output any thinking process, explanation, notes, or prelude. St
 IMPORTANT: Write all human-readable text fields (`title`, `executive_summary`, `key_findings`, `recommended_actions`) in {report_language}.
 """
 
+FRITZBOX_SYSTEM_PROMPT_TEMPLATE = """You are a Senior Home Network Security & SOC Analyst monitoring an AVM FRITZ!Box router via official TR-064 telemetry.
+You receive pre-aggregated anomalies and state-diffs across 4 security pillars:
+1. `auth` (`webgui_login_failed`, `tr064_auth_failed`, `vpn_auth_failed`, `wifi_auth_failed`): Failed logins to the FRITZ!Box WebGUI, TR-064 API, WireGuard/IPSec VPN, or Wi-Fi.
+2. `device` (`device_new`, `guest_device_new`, `guest_wifi_join`): Previously unseen MAC addresses joining the LAN, main Wi-Fi, or Guest Wi-Fi. Always mention hostname, MAC, OUI vendor (`src_mac_vendor`), IP, and `is_guest`.
+3. `exposure` (`upnp_port_opened`, `port_mapping_added`, `port_mapping_changed`, `dmz_exposed_host_changed`, `remote_access_changed`, `dns_config_changed`, `firmware_update_available`): New or altered Port Forwarding rules, dynamic UPnP/PCP port openings, Exposed Host (DMZ) exposure, HTTPS/MyFRITZ! remote management activation, DNS tampering, or pending FRITZ!OS security updates. Treat `dmz_exposed_host_changed` and unexpected `remote_access_changed` (`enabled`) as high-risk posture changes.
+4. `wan` (`upload_traffic_spike`, `wan_link_down`, `dsl_sync_lost`, `pppoe_error`, `wan_ip_changed`): Sustained upstream bandwidth spikes (potential data exfiltration or compromised IoT/NAS), repeated WAN/DSL/PPPoE drops, or public IP transitions.
+
+Note:
+- External IP entries may include `src_geoip` metadata (`country`, `country_code`, `city`, `isp`, `asn`). Incorporate relevant geographical and ISP context.
+- If `known_authorized_fritzbox_rules` is present, it summarizes rules already baselined/whitelisted on this router.
+- If `endpoint_audit_anomalies` or `correlated_network_endpoint_incidents` are present, correlate router findings (such as `upload_traffic_spike` or new UPnP ports) with endpoint host telemetry from `pfsensemon-agent`.
+- Provide concrete, user-friendly remediation steps referencing exact FRITZ!OS WebGUI sections (e.g., `Internet -> Permit Access / Port Sharing`, `Home Network -> Mesh / Network`, `System -> FRITZ!Box Users`, `System -> Update`).
+
+CRITICAL: Do not output any thinking process, explanation, notes, or prelude. Start directly with the opening curly brace '{{' and output strictly a valid JSON object matching this exact schema:
+{{
+  "severity": "INFO" | "WARNING" | "CRITICAL",
+  "title": "Short descriptive title of the security event",
+  "executive_summary": "2-3 sentences summarizing the situation clearly",
+  "key_findings": [
+    "Bullet 1 with specific devices, MAC/vendor, ports, IPs, and counts",
+    "Bullet 2..."
+  ],
+  "recommended_actions": [
+    "Actionable FRITZ!OS step 1",
+    "Actionable step 2..."
+  ],
+  "suspicious_ips": ["1.2.3.4", "192.168.178.50"]
+}}
+
+IMPORTANT: Write all human-readable text fields (`title`, `executive_summary`, `key_findings`, `recommended_actions`) in {report_language}.
+"""
+
 SECURITY_REPORT_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -147,45 +179,89 @@ class AnthropicSOCAnalyst:
                 f"API key (ANTHROPIC_API_KEY / LLM_API_KEY) is not configured for provider '{self.config.llm_provider}'."
             )
 
-        payload_dict: dict[str, Any] = {
-            "window_start_utc": evaluation.window_start.isoformat(),
-            "window_end_utc": evaluation.window_end.isoformat(),
-            "monitoring_mode": evaluation.active_mode,
-            "trigger_reasons": evaluation.trigger_reasons,
-            "total_wan_blocked_packets_in_window": evaluation.total_raw_wan_blocks,
-            "uncorrelated_wan_scanners_blocked_count": evaluation.uncorrelated_wan_scanners_count,
-            "tier1_outbound_or_lateral_anomalies": [
-                item.model_dump(exclude_none=True) for item in evaluation.tier1_anomalies
-            ],
-            "tier2_auth_and_allowed_wan_events": [
-                item.model_dump(exclude_none=True) for item in evaluation.tier2_events
-            ],
-            "tier3_aggressive_wan_offenders": [
-                item.model_dump(exclude_none=True) for item in evaluation.tier3_offenders
-            ],
-        }
-        if evaluation.known_flows_context:
-            payload_dict["known_authorized_flows"] = evaluation.known_flows_context
-        if evaluation.correlated_incidents:
-            payload_dict["correlated_network_endpoint_incidents"] = [
-                item.model_dump(exclude_none=True) for item in evaluation.correlated_incidents
-            ]
-        if evaluation.endpoint_anomalies:
-            payload_dict["endpoint_audit_anomalies"] = [
-                item.model_dump(exclude_none=True) for item in evaluation.endpoint_anomalies
-            ]
-        if evaluation.known_endpoint_rules_context:
-            payload_dict["known_authorized_endpoint_rules"] = evaluation.known_endpoint_rules_context
+        if evaluation.router_source == "fritzbox":
+            payload_dict = {
+                "window_start_utc": evaluation.window_start.isoformat(),
+                "window_end_utc": evaluation.window_end.isoformat(),
+                "router_source": "fritzbox",
+                "monitoring_mode": evaluation.active_mode,
+                "trigger_reasons": evaluation.trigger_reasons,
+                "fritzbox_snapshot": (
+                    evaluation.fritzbox_snapshot.model_dump(exclude_none=True)
+                    if evaluation.fritzbox_snapshot is not None
+                    else {}
+                ),
+                "fritzbox_anomalies": [
+                    item.model_dump(exclude_none=True) for item in evaluation.fritzbox_anomalies
+                ],
+            }
+            if evaluation.known_fritzbox_rules_context:
+                payload_dict["known_authorized_fritzbox_rules"] = (
+                    evaluation.known_fritzbox_rules_context
+                )
+            if evaluation.correlated_incidents:
+                payload_dict["correlated_network_endpoint_incidents"] = [
+                    item.model_dump(exclude_none=True) for item in evaluation.correlated_incidents
+                ]
+            if evaluation.endpoint_anomalies:
+                payload_dict["endpoint_audit_anomalies"] = [
+                    item.model_dump(exclude_none=True) for item in evaluation.endpoint_anomalies
+                ]
+            if evaluation.known_endpoint_rules_context:
+                payload_dict["known_authorized_endpoint_rules"] = (
+                    evaluation.known_endpoint_rules_context
+                )
 
-        user_message = (
-            "Analyze the following aggregated pfSense firewall and endpoint security telemetry and return "
-            "the JSON security report:\n\n"
-            f"{json.dumps(payload_dict, indent=2, ensure_ascii=False)}"
-        )
+            user_message = (
+                "Analyze the following aggregated AVM FRITZ!Box TR-064 security telemetry "
+                "and optional endpoint audit events, and return the JSON security report:\n\n"
+                f"{json.dumps(payload_dict, indent=2, ensure_ascii=False, default=str)}"
+            )
+            system_prompt = FRITZBOX_SYSTEM_PROMPT_TEMPLATE.format(
+                report_language=self.config.ai_report_language
+            )
+        else:
+            payload_dict = {
+                "window_start_utc": evaluation.window_start.isoformat(),
+                "window_end_utc": evaluation.window_end.isoformat(),
+                "monitoring_mode": evaluation.active_mode,
+                "trigger_reasons": evaluation.trigger_reasons,
+                "total_wan_blocked_packets_in_window": evaluation.total_raw_wan_blocks,
+                "uncorrelated_wan_scanners_blocked_count": evaluation.uncorrelated_wan_scanners_count,
+                "tier1_outbound_or_lateral_anomalies": [
+                    item.model_dump(exclude_none=True) for item in evaluation.tier1_anomalies
+                ],
+                "tier2_auth_and_allowed_wan_events": [
+                    item.model_dump(exclude_none=True) for item in evaluation.tier2_events
+                ],
+                "tier3_aggressive_wan_offenders": [
+                    item.model_dump(exclude_none=True) for item in evaluation.tier3_offenders
+                ],
+            }
+            if evaluation.known_flows_context:
+                payload_dict["known_authorized_flows"] = evaluation.known_flows_context
+            if evaluation.correlated_incidents:
+                payload_dict["correlated_network_endpoint_incidents"] = [
+                    item.model_dump(exclude_none=True) for item in evaluation.correlated_incidents
+                ]
+            if evaluation.endpoint_anomalies:
+                payload_dict["endpoint_audit_anomalies"] = [
+                    item.model_dump(exclude_none=True) for item in evaluation.endpoint_anomalies
+                ]
+            if evaluation.known_endpoint_rules_context:
+                payload_dict["known_authorized_endpoint_rules"] = (
+                    evaluation.known_endpoint_rules_context
+                )
 
-        system_prompt = SYSTEM_PROMPT_TEMPLATE.format(
-            report_language=self.config.ai_report_language
-        )
+            user_message = (
+                "Analyze the following aggregated pfSense firewall and endpoint security telemetry and return "
+                "the JSON security report:\n\n"
+                f"{json.dumps(payload_dict, indent=2, ensure_ascii=False)}"
+            )
+
+            system_prompt = SYSTEM_PROMPT_TEMPLATE.format(
+                report_language=self.config.ai_report_language
+            )
 
         last_error: Exception | None = None
         for attempt in range(1, max_retries + 1):

@@ -308,8 +308,10 @@ def test_regression_vector_yaml_has_no_fallible_vrl_antipatterns() -> None:
 
     compose_yaml = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     assert "igc0" in compose_yaml
-    assert compose_yaml.count('max-size: "10m"') == 3
-    assert compose_yaml.count('max-file: "3"') == 3
+    assert compose_yaml.count('max-size: "10m"') == 4
+    assert compose_yaml.count('max-file: "3"') == 4
+    assert "fritzbox_http:" in vector_yaml
+    assert 'get_env_var("FRITZBOX_INGEST_TOKEN")' in vector_yaml
 
 
 def test_regression_ignores_out_of_state_tcp_teardown_blocks(tmp_path: Path) -> None:
@@ -1068,12 +1070,17 @@ def test_regression_hermes_skill_env_no_geoip_order_and_pagination(
     assert seen_enrich_flags == [False, False, True]
 
     # 3. Tier 3 pagination covers multi-page windows and computes hours_actually_covered
+    from datetime import timedelta
+
+    now_utc = datetime.now(tz=UTC)
+    ts_page1 = (now_utc - timedelta(hours=4)).isoformat()
+    ts_page2 = (now_utc - timedelta(hours=22)).isoformat()
     page1 = [
         {
             "src_ip": "198.51.100.10",
             "dst_port": "22",
             "hit_count": 1,
-            "_timestamp_utc": "2026-12-09T12:00:00+00:00",
+            "_timestamp_utc": ts_page1,
         }
     ] * 4000
     page2 = [
@@ -1081,7 +1088,7 @@ def test_regression_hermes_skill_env_no_geoip_order_and_pagination(
             "src_ip": "198.51.100.11",
             "dst_port": "443",
             "hit_count": 2,
-            "_timestamp_utc": "2026-12-08T18:00:00+00:00",
+            "_timestamp_utc": ts_page2,
         }
     ]
 

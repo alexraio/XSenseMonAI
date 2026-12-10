@@ -192,6 +192,7 @@ def test_setup_sh_interactive_lm_studio_model_autodiscovery(tmp_path: Path) -> N
     try:
         env_file = tmp_path / ".env"
         # Interactive answers:
+        # 1 -> Choose pfSense / OPNsense router backend
         # 1 -> Choose LM Studio
         # <port> -> Custom LM Studio port on host
         # 2 -> Select 2nd discovered model (qwen/qwen3.5-9b)
@@ -202,6 +203,7 @@ def test_setup_sh_interactive_lm_studio_model_autodiscovery(tmp_path: Path) -> N
         # N -> Skip advanced settings
         user_inputs = "\n".join(
             [
+                "1",
                 "1",
                 str(port),
                 "2",
@@ -251,6 +253,7 @@ def test_setup_sh_interactive_minimax_clears_conflicting_llm_vars(tmp_path: Path
 
     # Answers:
     # 2 -> Reconfigure .env
+    # 1 -> Choose pfSense / OPNsense router backend
     # 3 -> MiniMax Cloud
     # sk-ant-dummy-minimax-key-test -> MiniMax API key
     # MiniMax-M3 -> Model name
@@ -262,6 +265,7 @@ def test_setup_sh_interactive_minimax_clears_conflicting_llm_vars(tmp_path: Path
     user_inputs = "\n".join(
         [
             "2",
+            "1",
             "3",
             "sk-ant-dummy-minimax-key-test",
             "MiniMax-M3",
@@ -292,4 +296,108 @@ def test_setup_sh_interactive_minimax_clears_conflicting_llm_vars(tmp_path: Path
     # Crucial: local LLM variables must be empty to avoid routing conflicts
     assert "LLM_BASE_URL=\n" in content or "LLM_BASE_URL=" not in content or re.search(r"LLM_BASE_URL=\s*\n", content)
     assert "LLM_API_KEY=\n" in content or "LLM_API_KEY=" not in content or re.search(r"LLM_API_KEY=\s*\n", content)
+
+
+def test_setup_sh_interactive_fritzbox_mode_and_non_interactive_flag(tmp_path: Path) -> None:
+    """Verify setup.sh supports interactive and --non-interactive --router fritzbox modes."""
+    env_file = tmp_path / ".env.fb"
+    user_inputs = "\n".join(
+        [
+            "2",  # AVM FRITZ!Box Standalone
+            "192.168.178.1",  # FRITZ!Box IP
+            "49443",  # TR-064 TLS port
+            "fritzboxmon",  # TR-064 user
+            "dummy-fritz-pass",  # TR-064 password
+            "fritzbox-7530",  # Router label
+            "3",  # MiniMax Cloud
+            "sk-ant-dummy-minimax-key-test",
+            "MiniMax-M3",
+            "Italian",
+            "Y",
+            "1234567890:AAF-replace-with-your-botfather-token",
+            "123456789",
+            "N",
+            "",
+        ]
+    )
+
+    res = subprocess.run(
+        ["/bin/bash", str(SETUP_SCRIPT), "--env-file", str(env_file)],
+        input=user_inputs,
+        capture_output=True,
+        text=True,
+        env=_base_env(),
+        check=False,
+    )
+    assert res.returncode == 0, f"Interactive FRITZ!Box wizard failed:\n{res.stdout}\n{res.stderr}"
+    assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
+    content = env_file.read_text(encoding="utf-8")
+    assert "ROUTER_SOURCE=fritzbox" in content
+    assert "FRITZBOX_HOST=192.168.178.1" in content
+    assert "FRITZBOX_PORT=49443" in content
+    assert "FRITZBOX_USER=fritzboxmon" in content
+    assert "FRITZBOX_ROUTER_NAME=fritzbox-7530" in content
+    token_match = re.search(r"^FRITZBOX_INGEST_TOKEN=(.+)$", content, re.MULTILINE)
+    assert token_match is not None and len(token_match.group(1).strip()) >= 16
+
+    env_ni = tmp_path / ".env.fb.ni"
+    res_ni = subprocess.run(
+        [
+            "/bin/bash",
+            str(SETUP_SCRIPT),
+            "--non-interactive",
+            "--router",
+            "fritzbox",
+            "--env-file",
+            str(env_ni),
+        ],
+        capture_output=True,
+        text=True,
+        env=_base_env(FRITZBOX_HOST="192.168.178.254", FRITZBOX_USER="audituser"),
+        check=False,
+    )
+    assert res_ni.returncode == 0, f"--non-interactive --router fritzbox failed: {res_ni.stderr}"
+    ni_text = env_ni.read_text(encoding="utf-8")
+    assert "ROUTER_SOURCE=fritzbox" in ni_text
+    assert "FRITZBOX_HOST=192.168.178.254" in ni_text
+    assert "FRITZBOX_USER=audituser" in ni_text
+
+
+def test_setup_sh_isolated_fritzbox_defaults(tmp_path: Path) -> None:
+    """Verify --isolated defaults to fritzbox, alternate ports (3101/5144), and generates a token."""
+    help_res = subprocess.run(
+        ["/bin/bash", str(SETUP_SCRIPT), "--help"],
+        capture_output=True,
+        text=True,
+        env=_base_env(),
+        check=False,
+    )
+    assert help_res.returncode == 0
+    assert "--isolated" in help_res.stdout
+    assert "--router" in help_res.stdout
+
+    env_iso = tmp_path / ".env.fritzbox"
+    res = subprocess.run(
+        [
+            "/bin/bash",
+            str(SETUP_SCRIPT),
+            "--isolated",
+            "--non-interactive",
+            "--env-file",
+            str(env_iso),
+        ],
+        capture_output=True,
+        text=True,
+        env=_base_env(),
+        check=False,
+    )
+    assert res.returncode == 0, f"--isolated failed: {res.stderr}\n{res.stdout}"
+    assert stat.S_IMODE(env_iso.stat().st_mode) == 0o600
+    text = env_iso.read_text(encoding="utf-8")
+    assert "ROUTER_SOURCE=fritzbox" in text
+    assert "LOKI_HTTP_PORT=3101" in text
+    assert "VECTOR_ENDPOINT_PORT=5144" in text
+    assert "VECTOR_FRITZBOX_PORT=5143" in text
+    token_match = re.search(r"^FRITZBOX_INGEST_TOKEN=(.+)$", text, re.MULTILINE)
+    assert token_match is not None and len(token_match.group(1).strip()) >= 16
 

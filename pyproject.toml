@@ -19,7 +19,7 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-pythonpath = ["analyzer"]
+pythonpath = ["analyzer", "fritzbox-collector"]
 testpaths = ["tests"]
 
 [tool.ruff]

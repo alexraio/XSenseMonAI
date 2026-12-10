@@ -37,11 +37,14 @@ services:
     ports:
       - "${VECTOR_SYSLOG_PORT:-5140}:5140/udp"
       - "${VECTOR_ENDPOINT_PORT:-5142}:5142/tcp"
+      - "${VECTOR_FRITZBOX_PORT:-5143}:5143/tcp"
     environment:
       - PFSENSE_WAN_INTERFACES=${PFSENSE_WAN_INTERFACES:-wan,igb0,em0,vtnet0,pppoe0,ix0,re0,igc0}
       - WHITELIST_OUTBOUND_PORTS=${WHITELIST_OUTBOUND_PORTS:-53,80,123,443,465,587,853,993,51820,1194}
       - ENDPOINT_INGEST_TOKEN=${ENDPOINT_INGEST_TOKEN:-}
       - ENDPOINT_ALLOW_UNAUTHENTICATED=${ENDPOINT_ALLOW_UNAUTHENTICATED:-false}
+      - FRITZBOX_INGEST_TOKEN=${FRITZBOX_INGEST_TOKEN:-}
+      - FRITZBOX_ALLOW_UNAUTHENTICATED=${FRITZBOX_ALLOW_UNAUTHENTICATED:-false}
     volumes:
       - ./config/vector/vector.yaml:/etc/vector/vector.yaml:ro
       - vector_data:/var/lib/vector
@@ -71,6 +74,7 @@ services:
       - STATE_FILE_PATH=/app/state/dedup_cache.json
       - KNOWN_FLOWS_PATH=/app/config/known_flows.json
       - KNOWN_ENDPOINT_RULES_PATH=/app/config/known_endpoint_rules.json
+      - KNOWN_FRITZBOX_RULES_PATH=/app/config/known_fritzbox_rules.json
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -81,10 +85,36 @@ services:
     networks:
       - pfsensemon_net
 
+  fritzbox-collector:
+    profiles: ["fritzbox"]
+    build:
+      context: ./fritzbox-collector
+      dockerfile: Dockerfile
+    container_name: pfsensemon-fritzbox-collector
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    depends_on:
+      vector:
+        condition: service_started
+    env_file:
+      - .env
+    environment:
+      - VECTOR_FRITZBOX_URL=http://vector:5143/v1/fritzbox
+      - FRITZBOX_STATE_FILE=/app/state/fritzbox_collector_state.json
+    volumes:
+      - fritzbox_state:/app/state
+    networks:
+      - pfsensemon_net
+
 volumes:
   loki_data:
   vector_data:
   analyzer_state:
+  fritzbox_state:
 
 networks:
   pfsensemon_net:

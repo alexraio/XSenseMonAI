@@ -28,10 +28,12 @@ Welcome to the **PfsenseMon** LLM Wiki & Open Knowledge Format (OKF) catalog. Ag
 - [Python AI Analyzer, Multi-Provider LLM & GeoIP Enrichment](components/ai-analyzer-minimax.md) — Custom Python 3.12 service supporting `anthropic` (MiniMax/Claude), `ollama` (local), `openai` (LM Studio/vLLM/OpenAI), and `openrouter`, plus post-filter GeoIP/ASN enrichment and Telegram Bot alerting (`analyzer/`).
 - [Hermes Agent Interactive SOC Skill](components/hermes-agent-skill.md) — Zero-dependency CLI tool (`hermes_skill/query_pfsense_loki.py`) allowing the isolated Ubuntu Hermes Agent to query Loki over `TCP 3100`.
 - [Cross-Platform Go Endpoint Agent (pfsensemon-agent)](components/endpoint-agent.md) — Pure-Go static auditing agent (`agent/`) for macOS, Linux, and QNAP NAS with ordered autodiscovery, `balanced`/`minimal` privacy profiles, and gzip Bearer delivery to Vector `TCP 5142`.
+- [AVM FRITZ!Box Standalone Monitoring (TR-064)](components/fritzbox-monitoring.md) — Standalone FRITZ!Box TR-064 collector (`fritzbox-collector/`), multi-language log parser, state-diff engine, Vector HTTP `TCP 5143` pipeline, Zero-Token suppression (`known_fritzbox_rules.json`), and isolated Compose stack.
 
 ## Operational Runbooks (`runbooks/`)
 
 - [Quick-Start Wizard, pfSense Configuration & E2E Testing Runbook](runbooks/pfsense-and-e2e-testing.md) — Interactive `./setup.sh` onboarding wizard, pfSense Syslog forwarding, VLAN firewall rules, synthetic traffic generation (`scripts/simulate_pfsense_logs.py`), and `uv` test execution.
+- [AVM FRITZ!Box Configuration, Isolated Setup & E2E Testing Runbook](runbooks/fritzbox-setup-and-testing.md) — FRITZ!OS WebGUI TR-064 prerequisites (EN/IT/DE), `./setup.sh --router fritzbox --isolated` onboarding, `--probe` diagnostics, synthetic E2E testing, and TR-064 troubleshooting.
 
 ## Raw Evidence & Verification Snapshots (`raw/`)
 

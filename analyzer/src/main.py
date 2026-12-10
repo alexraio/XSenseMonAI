@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import signal
 import sys
 import time
@@ -17,6 +18,7 @@ from .ai_analyst import AnthropicSOCAnalyst
 from .config import AppConfig
 from .correlation_engine import EndpointCorrelationEngine
 from .filter_engine import ZeroTokenFilterEngine
+from .fritzbox_filter import FritzBoxFilterEngine
 from .geoip import enrich_evaluation_with_geoip
 from .known_flows import parse_compact_flow_rule
 from .log_redaction import configure_logging
@@ -55,7 +57,7 @@ class GracefulKiller:
 def run_analysis_cycle(
     config: AppConfig,
     loki: LokiClient,
-    filter_engine: ZeroTokenFilterEngine,
+    filter_engine: ZeroTokenFilterEngine | FritzBoxFilterEngine,
     analyst: AnthropicSOCAnalyst,
     notifier: TelegramNotifier,
     lookback_minutes: int | None = None,
@@ -99,7 +101,7 @@ def run_analysis_cycle(
 def run_analysis_window(
     config: AppConfig,
     loki: LokiClient,
-    filter_engine: ZeroTokenFilterEngine,
+    filter_engine: ZeroTokenFilterEngine | FritzBoxFilterEngine,
     analyst: AnthropicSOCAnalyst,
     notifier: TelegramNotifier,
     window_start: datetime,
@@ -112,26 +114,49 @@ def run_analysis_window(
     window_minutes = round((window_end - window_start).total_seconds() / 60)
 
     logger.info(
-        "Starting analysis cycle for window %s -> %s UTC (%d min, mode=%s)",
+        "Starting analysis cycle for window %s -> %s UTC (%d min, source=%s, mode=%s)",
         window_start.astimezone(UTC).strftime(WINDOW_TIME_FORMAT),
         window_end.astimezone(UTC).strftime(WINDOW_TIME_FORMAT),
         window_minutes,
+        config.router_source,
         active_mode or config.monitoring_mode,
     )
 
     try:
-        events = loki.fetch_pfsense_events(start_time=window_start, end_time=window_end)
+        if config.router_source == "fritzbox":
+            fb_events = loki.fetch_fritzbox_events(start_time=window_start, end_time=window_end)
+        else:
+            events = loki.fetch_pfsense_events(start_time=window_start, end_time=window_end)
     except Exception as exc:  # noqa: BLE001
         logger.error("Failed to fetch events from Loki (%s): %s", config.loki_url, exc)
         return CycleOutcome.LOKI_UNAVAILABLE
 
-    evaluation = filter_engine.evaluate(
-        events=events,
-        window_start=window_start,
-        window_end=window_end,
-        active_mode=active_mode,
-        record_dedup=not dry_run,
-    )
+    if config.router_source == "fritzbox":
+        fb_engine = (
+            filter_engine
+            if isinstance(filter_engine, FritzBoxFilterEngine)
+            else FritzBoxFilterEngine(
+                config=config,
+                dedup_cache=filter_engine.dedup,
+                identity_store=filter_engine.identity_store,
+            )
+        )
+        evaluation = fb_engine.evaluate(
+            events=fb_events,
+            window_start=window_start,
+            window_end=window_end,
+            active_mode=active_mode,
+            record_dedup=not dry_run,
+        )
+    else:
+        assert isinstance(filter_engine, ZeroTokenFilterEngine)
+        evaluation = filter_engine.evaluate(
+            events=events,
+            window_start=window_start,
+            window_end=window_end,
+            active_mode=active_mode,
+            record_dedup=not dry_run,
+        )
 
     if config.enable_endpoint_audit and hasattr(loki, "fetch_endpoint_events"):
         try:
@@ -156,16 +181,28 @@ def run_analysis_window(
             )
 
     if not evaluation.should_invoke_ai:
-        logger.info(
-            "Zero-Token Filter (mode=%s): No anomalies exceeded thresholds (raw_wan_blocks=%d, uncorrelated_wan_scanners=%d, dedup_suppressed=%d, known_flows_suppressed=%d). "
-            "Skipping LLM call (provider=%s, 0 tokens spent).",
-            evaluation.active_mode,
-            evaluation.total_raw_wan_blocks,
-            evaluation.uncorrelated_wan_scanners_count,
-            evaluation.suppressed_by_dedup_count,
-            evaluation.suppressed_by_known_flows_count,
-            config.llm_provider,
-        )
+        if evaluation.router_source == "fritzbox":
+            logger.info(
+                "Zero-Token Filter (source=fritzbox, mode=%s): No anomalies exceeded thresholds "
+                "(info_or_baseline=%d, dedup_suppressed=%d, known_fritzbox_rules_suppressed=%d). "
+                "Skipping LLM call (provider=%s, 0 tokens spent).",
+                evaluation.active_mode,
+                evaluation.fritzbox_snapshot.baseline_or_info_events if evaluation.fritzbox_snapshot else 0,
+                evaluation.suppressed_by_dedup_count,
+                evaluation.suppressed_fritzbox_rules_count,
+                config.llm_provider,
+            )
+        else:
+            logger.info(
+                "Zero-Token Filter (mode=%s): No anomalies exceeded thresholds (raw_wan_blocks=%d, uncorrelated_wan_scanners=%d, dedup_suppressed=%d, known_flows_suppressed=%d). "
+                "Skipping LLM call (provider=%s, 0 tokens spent).",
+                evaluation.active_mode,
+                evaluation.total_raw_wan_blocks,
+                evaluation.uncorrelated_wan_scanners_count,
+                evaluation.suppressed_by_dedup_count,
+                evaluation.suppressed_by_known_flows_count,
+                config.llm_provider,
+            )
         return CycleOutcome.COMPLETED
 
     logger.info(
@@ -178,12 +215,14 @@ def run_analysis_window(
 
     if dry_run:
         logger.info(
-            "[DRY-RUN] Would call LLM (%s/%s) with %d Tier-1, %d Tier-2, %d Tier-3, %d endpoint anomaly, %d correlated incident item(s).",
+            "[DRY-RUN] Would call LLM (%s/%s, source=%s) with %d Tier-1, %d Tier-2, %d Tier-3, %d FRITZ!Box, %d endpoint anomaly, %d correlated incident item(s).",
             config.llm_provider,
             config.llm_model,
+            evaluation.router_source,
             len(evaluation.tier1_anomalies),
             len(evaluation.tier2_events),
             len(evaluation.tier3_offenders),
+            len(evaluation.fritzbox_anomalies),
             len(evaluation.endpoint_anomalies),
             len(evaluation.correlated_incidents),
         )
@@ -191,7 +230,7 @@ def run_analysis_window(
 
     try:
         report = analyst.analyze(evaluation)
-        loki.push_ai_report(report)
+        loki.push_ai_report(report, router_source=evaluation.router_source)
         notifier.send_ai_report(report, evaluation)
         return CycleOutcome.COMPLETED
     except Exception as exc:  # noqa: BLE001
@@ -203,7 +242,7 @@ def run_analysis_window(
 def run_scheduled_windows(
     config: AppConfig,
     loki: LokiClient,
-    filter_engine: ZeroTokenFilterEngine,
+    filter_engine: ZeroTokenFilterEngine | FritzBoxFilterEngine,
     analyst: AnthropicSOCAnalyst,
     notifier: TelegramNotifier,
     state: SchedulerState,
@@ -334,6 +373,17 @@ def main() -> int:
         help="List all configured Known Endpoint suppression rules and exit.",
     )
     parser.add_argument(
+        "--list-fritzbox-rules",
+        action="store_true",
+        help="List all configured Known FRITZ!Box suppression rules and exit.",
+    )
+    parser.add_argument(
+        "--router-source",
+        choices=["pfsense", "fritzbox"],
+        default=None,
+        help="Override ROUTER_SOURCE ('pfsense' or 'fritzbox').",
+    )
+    parser.add_argument(
         "--mode",
         choices=["auto", "onboarding", "steady"],
         default=None,
@@ -344,20 +394,47 @@ def main() -> int:
     config = AppConfig.from_env()
     if args.mode:
         object.__setattr__(config, "monitoring_mode", args.mode)
+    if args.router_source:
+        object.__setattr__(config, "router_source", args.router_source)
     configure_logging(
-        secrets=[config.telegram_bot_token, config.llm_api_key, config.anthropic_api_key]
+        secrets=[
+            config.telegram_bot_token,
+            config.llm_api_key,
+            config.anthropic_api_key,
+            os.getenv("FRITZBOX_PASSWORD", ""),
+            os.getenv("FRITZBOX_INGEST_TOKEN", ""),
+            os.getenv("ENDPOINT_INGEST_TOKEN", ""),
+        ]
     )
     if args.reset_dedup and config.state_file_path.exists():
         config.state_file_path.unlink(missing_ok=True)
         logger.info("Cleared deduplication cache at %s", config.state_file_path)
     loki = LokiClient(base_url=config.loki_url)
-    filter_engine = ZeroTokenFilterEngine(config=config)
+    filter_engine: ZeroTokenFilterEngine | FritzBoxFilterEngine = (
+        FritzBoxFilterEngine(config=config)
+        if config.router_source == "fritzbox"
+        else ZeroTokenFilterEngine(config=config)
+    )
     analyst = AnthropicSOCAnalyst(config=config)
     notifier = TelegramNotifier(config=config)
 
     if args.list_flows:
-        rules = [r.to_file_dict() for r in filter_engine.known_flows.list_rules()]
+        rules = (
+            [r.to_file_dict() for r in filter_engine.known_flows.list_rules()]
+            if isinstance(filter_engine, ZeroTokenFilterEngine)
+            else []
+        )
         print(json.dumps(rules, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.list_fritzbox_rules:
+        fb_engine = (
+            filter_engine
+            if isinstance(filter_engine, FritzBoxFilterEngine)
+            else FritzBoxFilterEngine(config=config)
+        )
+        fb_rules = [r.to_file_dict() for r in fb_engine.known_rules.list_rules()]
+        print(json.dumps(fb_rules, indent=2, ensure_ascii=False))
         return 0
 
     if args.list_leases:
@@ -376,6 +453,9 @@ def main() -> int:
         return 0
 
     if args.add_flow:
+        if not isinstance(filter_engine, ZeroTokenFilterEngine):
+            logger.error("--add-flow is only supported when ROUTER_SOURCE=pfsense")
+            return 1
         try:
             rule = parse_compact_flow_rule(args.add_flow, description=args.flow_desc)
             saved = filter_engine.known_flows.add_rule(rule)
@@ -386,6 +466,9 @@ def main() -> int:
             return 1
 
     if args.remove_flow:
+        if not isinstance(filter_engine, ZeroTokenFilterEngine):
+            logger.error("--remove-flow is only supported when ROUTER_SOURCE=pfsense")
+            return 1
         removed = filter_engine.known_flows.remove_rule(args.remove_flow)
         if removed:
             logger.info("Removed known flow rule '%s'", args.remove_flow)
@@ -409,7 +492,8 @@ def main() -> int:
     interval_sec = config.analysis_interval_minutes * 60
     scheduler_state = SchedulerState(config.scheduler_state_path)
     logger.info(
-        "PfsenseMon Analyzer daemon started (interval=%dm, max_catchup=%dm, mode=%s, onboarding_hours=%dh, provider=%s, model=%s, effort=%s, api_base=%s, geoip=%s, loki=%s)",
+        "PfsenseMon Analyzer daemon started (source=%s, interval=%dm, max_catchup=%dm, mode=%s, onboarding_hours=%dh, provider=%s, model=%s, effort=%s, api_base=%s, geoip=%s, loki=%s)",
+        config.router_source,
         config.analysis_interval_minutes,
         config.max_catchup_minutes,
         config.monitoring_mode,

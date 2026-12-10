@@ -26,6 +26,16 @@ sources:
     headers:
       - authorization
 
+  fritzbox_http:
+    type: http_server
+    address: "0.0.0.0:5143"
+    path: "/v1/fritzbox"
+    strict_path: false
+    decoding:
+      codec: json
+    headers:
+      - authorization
+
 transforms:
   parse_and_classify:
     type: remap
@@ -442,6 +452,81 @@ transforms:
       del(.source_type)
       del(.path)
 
+  # ----------------------------------------------------------------------------
+  # AVM FRITZ!Box TR-064 Collector Pipeline (HTTP/JSON + Bearer Auth -> Loki)
+  # ----------------------------------------------------------------------------
+  parse_fritzbox_events:
+    type: remap
+    inputs:
+      - fritzbox_http
+    drop_on_abort: true
+    source: |
+      # Fail-closed Bearer Token validation (strip authorization header immediately)
+      auth_header = strip_whitespace(to_string(.authorization) ?? "")
+      del(.authorization)
+
+      env_token, tok_err = get_env_var("FRITZBOX_INGEST_TOKEN")
+      expected_token = if tok_err == null { strip_whitespace(env_token) } else { "" }
+
+      env_unauth, unauth_err = get_env_var("FRITZBOX_ALLOW_UNAUTHENTICATED")
+      allow_unauth = if unauth_err == null { downcase(strip_whitespace(env_unauth)) == "true" } else { false }
+
+      if expected_token != "" {
+        expected_header = "Bearer " + expected_token
+        if auth_header != expected_header {
+          abort
+        }
+      } else if !allow_unauth {
+        abort
+      }
+
+      category = downcase(strip_whitespace(to_string(.category) ?? ""))
+      allowed_categories = ["auth", "device", "exposure", "wan", "system", "heartbeat"]
+      if !includes(allowed_categories, category) {
+        abort
+      }
+
+      sev_raw = downcase(strip_whitespace(to_string(.severity_hint) ?? "info"))
+      allowed_sev = ["info", "low", "medium", "high", "critical"]
+      severity_hint = if includes(allowed_sev, sev_raw) { sev_raw } else { "info" }
+
+      router_raw = downcase(strip_whitespace(to_string(.router_name) ?? "fritzbox"))
+      router_name = if router_raw != "" { router_raw } else { "fritzbox" }
+
+      sub_raw = downcase(strip_whitespace(to_string(.sub_type) ?? "unknown"))
+      sub_type = if sub_raw != "" { sub_raw } else { "unknown" }
+
+      .app = "fritzbox"
+      .schema_version = to_string(.schema_version) ?? "1.0"
+      .event_id = to_string(.event_id) ?? ""
+      .router_name = router_name
+      .router_model = to_string(.router_model) ?? "AVM FRITZ!Box"
+      .firmware_version = to_string(.firmware_version) ?? ""
+      .category = category
+      .sub_type = sub_type
+      .severity_hint = severity_hint
+      .action = downcase(to_string(.action) ?? "unknown")
+      .src_ip = to_string(.src_ip) ?? ""
+      .dst_ip = to_string(.dst_ip) ?? ""
+      .src_mac = downcase(to_string(.src_mac) ?? "")
+      .src_host = to_string(.src_host) ?? ""
+      .interface_type = to_string(.interface_type) ?? ""
+      .is_guest = to_bool(.is_guest) ?? false
+      .port = to_int(.port) ?? 0
+      .internal_port = to_int(.internal_port) ?? 0
+      .proto = downcase(to_string(.proto) ?? "")
+      .mapping_description = to_string(.mapping_description) ?? ""
+      .user = to_string(.user) ?? ""
+      .public_ip = to_string(.public_ip) ?? ""
+      .upload_mbps = to_float(.upload_mbps) ?? 0.0
+      .download_mbps = to_float(.download_mbps) ?? 0.0
+      .wan_status = downcase(to_string(.wan_status) ?? "")
+      .raw_log = to_string(.raw_log) ?? ""
+      .hit_count = to_int(.hit_count) ?? 1
+
+      del(.source_type)
+      del(.path)
+
 sinks:
   loki_sink:
     type: loki
@@ -475,6 +560,25 @@ sinks:
       host: "{{ host }}"
       host_os: "{{ host_os }}"
       category: "{{ category }}"
+      severity_hint: "{{ severity_hint }}"
+    buffer:
+      type: disk
+      max_size: 268435488
+      when_full: drop_newest
+
+  loki_fritzbox_sink:
+    type: loki
+    inputs:
+      - parse_fritzbox_events
+    endpoint: "http://loki:3100"
+    compression: snappy
+    encoding:
+      codec: json
+    labels:
+      app: "fritzbox"
+      router_name: "{{ router_name }}"
+      category: "{{ category }}"
+      sub_type: "{{ sub_type }}"
       severity_hint: "{{ severity_hint }}"
     buffer:
       type: disk
