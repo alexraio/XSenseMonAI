@@ -91,6 +91,13 @@ def enrich_evaluation_with_geoip(
         candidate_ips.append(t2.src_ip)
     for t3 in evaluation.tier3_offenders:
         candidate_ips.append(t3.src_ip)
+    for fb in evaluation.fritzbox_anomalies:
+        if fb.src_ip:
+            candidate_ips.append(fb.src_ip)
+        if fb.dst_ip:
+            candidate_ips.append(fb.dst_ip)
+        if fb.public_ip:
+            candidate_ips.append(fb.public_ip)
 
     geo_map = resolve_geoip_batch(candidate_ips, timeout=timeout)
     evaluation.ip_geoip_map = geo_map
@@ -104,5 +111,10 @@ def enrich_evaluation_with_geoip(
     for t3 in evaluation.tier3_offenders:
         if t3.src_ip in geo_map:
             t3.src_geoip = geo_map[t3.src_ip]
+    for fb in evaluation.fritzbox_anomalies:
+        if fb.src_ip in geo_map and geo_map[fb.src_ip].country_code != "LAN":
+            fb.src_geoip = geo_map[fb.src_ip]
+        elif fb.public_ip in geo_map and geo_map[fb.public_ip].country_code != "LAN":
+            fb.src_geoip = geo_map[fb.public_ip]
 
     return evaluation

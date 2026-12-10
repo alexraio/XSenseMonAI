@@ -1,0 +1,119 @@
+services:
+  loki:
+    image: grafana/loki:3.0.0
+    container_name: fritzboxmon-loki
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    ports:
+      - "${LOKI_HTTP_PORT:-3101}:3100"
+    volumes:
+      - ./config/loki/loki-config.yaml:/etc/loki/local-config.yaml:ro
+      - fritzbox_loki_data:/loki
+    command: -config.file=/etc/loki/local-config.yaml
+    networks:
+      - fritzboxmon_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:3100/ready || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  vector:
+    image: timberio/vector:0.39.0-alpine
+    container_name: fritzboxmon-vector
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    depends_on:
+      loki:
+        condition: service_healthy
+    ports:
+      - "${VECTOR_ENDPOINT_PORT:-5144}:5142/tcp"
+      - "${VECTOR_FRITZBOX_PORT:-5143}:5143/tcp"
+    environment:
+      - ENDPOINT_INGEST_TOKEN=${ENDPOINT_INGEST_TOKEN:-}
+      - ENDPOINT_ALLOW_UNAUTHENTICATED=${ENDPOINT_ALLOW_UNAUTHENTICATED:-false}
+      - FRITZBOX_INGEST_TOKEN=${FRITZBOX_INGEST_TOKEN:-}
+      - FRITZBOX_ALLOW_UNAUTHENTICATED=${FRITZBOX_ALLOW_UNAUTHENTICATED:-false}
+    volumes:
+      - ./config/vector/vector.yaml:/etc/vector/vector.yaml:ro
+      - fritzbox_vector_data:/var/lib/vector
+    command: ["--config", "/etc/vector/vector.yaml"]
+    networks:
+      - fritzboxmon_net
+
+  fritzbox-collector:
+    build:
+      context: ./fritzbox-collector
+      dockerfile: Dockerfile
+    container_name: fritzboxmon-collector
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    depends_on:
+      vector:
+        condition: service_started
+    env_file:
+      - path: ${FRITZBOX_ENV_FILE:-.env.fritzbox}
+        required: false
+    environment:
+      - VECTOR_FRITZBOX_URL=http://vector:5143/v1/fritzbox
+      - FRITZBOX_STATE_FILE=/app/state/fritzbox_collector_state.json
+    volumes:
+      - fritzbox_collector_state:/app/state
+    networks:
+      - fritzboxmon_net
+
+  analyzer:
+    build:
+      context: ./analyzer
+      dockerfile: Dockerfile
+    container_name: fritzboxmon-analyzer
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    depends_on:
+      loki:
+        condition: service_healthy
+    env_file:
+      - path: ${FRITZBOX_ENV_FILE:-.env.fritzbox}
+        required: false
+    environment:
+      - ROUTER_SOURCE=fritzbox
+      - LOKI_INTERNAL_URL=http://loki:3100
+      - STATE_FILE_PATH=/app/state/dedup_cache.json
+      - KNOWN_FLOWS_PATH=/app/config/known_flows.json
+      - KNOWN_ENDPOINT_RULES_PATH=/app/config/known_endpoint_rules.json
+      - KNOWN_FRITZBOX_RULES_PATH=/app/config/known_fritzbox_rules.json
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - fritzbox_analyzer_state:/app/state
+      - ./config:/app/config
+      - ./analyzer/src:/app/src:ro
+      - ./scripts:/app/scripts:ro
+    networks:
+      - fritzboxmon_net
+
+volumes:
+  fritzbox_loki_data:
+  fritzbox_vector_data:
+  fritzbox_collector_state:
+  fritzbox_analyzer_state:
+
+networks:
+  fritzboxmon_net:
+    driver: bridge

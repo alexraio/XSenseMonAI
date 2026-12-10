@@ -398,6 +398,29 @@ class EndpointCorrelationEngine:
                 f"Tier 2 {t2.sub_type}: {t2.src_ip} -> port {t2.dst_port}/{t2.proto} ({t2.total_hits} hits)"
             )
 
+        if evaluation.router_source == "fritzbox":
+            wan_spikes = [
+                fb
+                for fb in evaluation.fritzbox_anomalies
+                if fb.sub_type in {"upload_traffic_spike", "download_traffic_spike"}
+            ]
+            for fb in evaluation.fritzbox_anomalies:
+                target_ip = fb.dst_ip or fb.src_ip
+                hkey = _ensure_host_key(fb.src_host, target_ip)
+                if not hkey:
+                    continue
+                port_suffix = f":{fb.port}/{fb.proto}" if fb.port else ""
+                host_fw_findings[hkey].append(
+                    f"FRITZ!Box {fb.category}/{fb.sub_type}: {target_ip}{port_suffix} ({fb.action}, {fb.total_hits} hits)"
+                )
+            if wan_spikes and endpoint_anomalies:
+                spike_desc = ", ".join(
+                    f"{s.sub_type} ({s.upload_mbps or s.download_mbps:.1f} Mbps)"
+                    for s in wan_spikes
+                )
+                for ep in endpoint_anomalies:
+                    host_fw_findings[ep.host].append(f"FRITZ!Box WAN: {spike_desc}")
+
         # Map IPs back to canonical hostnames from endpoint anomalies when pfSense only knew the IP
         ip_to_ep_host: dict[str, str] = {}
         for ep in endpoint_anomalies:
@@ -435,7 +458,8 @@ class EndpointCorrelationEngine:
             if ep_list:
                 summary_parts.append(f"{len(ep_list)} endpoint anomaly group(s)")
             if fw:
-                summary_parts.append(f"{len(fw)} pfSense flow group(s)")
+                layer_label = "FRITZ!Box event group(s)" if evaluation.router_source == "fritzbox" else "pfSense flow group(s)"
+                summary_parts.append(f"{len(fw)} {layer_label}")
 
             bundles.append(
                 CorrelatedIncidentBundle(

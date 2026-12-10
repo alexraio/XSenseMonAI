@@ -13,6 +13,7 @@ from dotenv import load_dotenv
 SUPPORTED_LLM_PROVIDERS = {"anthropic", "ollama", "openai", "openrouter"}
 SUPPORTED_MONITORING_MODES = {"auto", "onboarding", "steady"}
 SUPPORTED_REASONING_EFFORTS = {"low", "medium", "high", "xhigh", "max"}
+SUPPORTED_ROUTER_SOURCES = {"pfsense", "fritzbox"}
 DEFAULT_WAN_INTERFACES = "wan,igb0,em0,vtnet0,pppoe0,ix0,re0,igc0"
 
 
@@ -120,6 +121,12 @@ class AppConfig:
     endpoint_correlation_window_seconds: int = 90
     known_endpoint_rules_path: Path | None = None
 
+    # Router telemetry source ('pfsense' | 'fritzbox') & FRITZ!Box thresholds
+    router_source: str = "pfsense"
+    known_fritzbox_rules_path: Path | None = None
+    fritzbox_auth_fail_threshold: int = 3
+    fritzbox_wan_reconnect_threshold: int = 3
+
     # Telegram Bot settings
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
@@ -196,6 +203,13 @@ class AppConfig:
                 f"Unsupported MONITORING_MODE '{raw_mode}'. Must be one of: {sorted(SUPPORTED_MONITORING_MODES)}"
             )
         object.__setattr__(self, "monitoring_mode", raw_mode)
+
+        source = (self.router_source or "pfsense").strip().lower()
+        if source not in SUPPORTED_ROUTER_SOURCES:
+            raise ValueError(
+                f"Unsupported ROUTER_SOURCE '{source}'. Must be one of: {sorted(SUPPORTED_ROUTER_SOURCES)}"
+            )
+        object.__setattr__(self, "router_source", source)
 
         effort = (self.llm_reasoning_effort or "").strip().lower()
         if effort and effort not in SUPPORTED_REASONING_EFFORTS:
@@ -333,6 +347,16 @@ class AppConfig:
             ),
             known_endpoint_rules_path=Path(
                 os.getenv("KNOWN_ENDPOINT_RULES_PATH", "config/known_endpoint_rules.json")
+            ),
+            router_source=os.getenv("ROUTER_SOURCE", "pfsense").strip().lower() or "pfsense",
+            known_fritzbox_rules_path=Path(
+                os.getenv("KNOWN_FRITZBOX_RULES_PATH", "config/known_fritzbox_rules.json")
+            ),
+            fritzbox_auth_fail_threshold=max(
+                1, int(os.getenv("FRITZBOX_AUTH_FAIL_THRESHOLD", "3"))
+            ),
+            fritzbox_wan_reconnect_threshold=max(
+                1, int(os.getenv("FRITZBOX_WAN_RECONNECT_THRESHOLD", "3"))
             ),
             telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
             telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip(),

@@ -53,4 +53,19 @@ python3 ~/.hermes/skills/pfsense-security-monitor/query_pfsense_loki.py outbound
 ### 4. View Recent AI Security Assessments
 ```bash
 python3 ~/.hermes/skills/pfsense-security-monitor/query_pfsense_loki.py ai-reports --hours 72
+# For AVM FRITZ!Box Standalone deployments (or all sources):
+python3 ~/.hermes/skills/pfsense-security-monitor/query_pfsense_loki.py ai-reports --source fritzbox --hours 72
+```
+
+### 5. AVM FRITZ!Box Standalone Queries (`ROUTER_SOURCE=fritzbox`)
+When monitoring an AVM FRITZ!Box router via TR-064 (`{app="fritzbox"}`):
+```bash
+# Overall FRITZ!Box security & WAN throughput summary
+python3 ~/.hermes/skills/pfsense-security-monitor/query_pfsense_loki.py fritzbox-summary --hours 24
+
+# Observed LAN, Wi-Fi, and Guest devices with MAC OUI vendor tags
+python3 ~/.hermes/skills/pfsense-security-monitor/query_pfsense_loki.py fritzbox-devices --hours 168
+
+# Port forwarding, UPnP openings, DMZ/Exposed Host, remote access, and firmware changes
+python3 ~/.hermes/skills/pfsense-security-monitor/query_pfsense_loki.py fritzbox-exposure --hours 168
 ```

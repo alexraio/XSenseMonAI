@@ -11,6 +11,7 @@ import httpx
 from .config import AppConfig
 from .known_endpoint_rules import build_endpoint_rule_suggestions
 from .known_flows import build_flow_suggestions
+from .known_fritzbox_rules import build_fritzbox_rule_suggestions
 from .log_redaction import mask_identifier
 from .models import AISecurityReport, FilterEvaluationResult
 
@@ -124,6 +125,9 @@ class TelegramNotifier:
         for t2 in evaluation.tier2_events:
             if t2.src_ip == ip and (t2.src_host or t2.src_mac):
                 return cls._format_identity_parts(t2.src_host, t2.src_mac, t2.src_mac_vendor)
+        for fb in evaluation.fritzbox_anomalies:
+            if (fb.src_ip == ip or fb.dst_ip == ip) and (fb.src_host or fb.src_mac):
+                return cls._format_identity_parts(fb.src_host, fb.src_mac, fb.src_mac_vendor)
         return ""
 
     @classmethod
@@ -273,6 +277,66 @@ class TelegramNotifier:
             out.append(f"<code>{html.escape(snippet)}</code>")
         return out
 
+    @classmethod
+    def _format_fritzbox_anomalies_html(cls, evaluation: FilterEvaluationResult) -> list[str]:
+        """Build structured HTML lines for FRITZ!Box TR-064 anomalies."""
+        if not evaluation.fritzbox_anomalies:
+            return []
+
+        lines: list[str] = ["\n<b>📡 FRITZ!Box Telemetry Findings:</b>"]
+        for fb in evaluation.fritzbox_anomalies[:8]:
+            identity = cls._format_identity_parts(fb.src_host, fb.src_mac, fb.src_mac_vendor)
+            target_ip = fb.dst_ip or fb.src_ip or fb.public_ip
+            ip_str = f"<code>{html.escape(target_ip)}</code>" if target_ip else ""
+            id_str = f" ({html.escape(identity)})" if identity else ""
+
+            meta_parts = [fb.category, fb.sub_type, fb.action, f"{fb.total_hits} hits"]
+            if fb.port:
+                port_part = f"port={fb.port}"
+                if fb.proto:
+                    port_part += f"/{fb.proto}"
+                if fb.internal_port and fb.internal_port != fb.port:
+                    port_part += f"->{fb.internal_port}"
+                meta_parts.append(port_part)
+            if fb.mapping_description:
+                meta_parts.append(fb.mapping_description)
+            if fb.user:
+                meta_parts.append(f"user={fb.user}")
+            if fb.upload_mbps > 0:
+                meta_parts.append(f"up={fb.upload_mbps:.1f} Mbps")
+            if fb.is_guest:
+                meta_parts.append("Guest Wi-Fi")
+            if fb.src_geoip and fb.src_geoip.short_label() not in {"", "LAN"}:
+                meta_parts.append(fb.src_geoip.short_label())
+
+            header = f"• <b>{html.escape(fb.sub_type)}</b>"
+            if ip_str:
+                header += f" — {ip_str}"
+            if id_str:
+                header += id_str
+            lines.append(f"{header}\n  <i>{html.escape(' | '.join(meta_parts))}</i>")
+        return lines
+
+    @staticmethod
+    def _format_known_fritzbox_rule_suggestions_html(
+        evaluation: FilterEvaluationResult,
+    ) -> list[str]:
+        """Build copy-pasteable `known_fritzbox_rules.json` snippets for FRITZ!Box alerts."""
+        if not evaluation.fritzbox_anomalies:
+            return []
+        suggestions = build_fritzbox_rule_suggestions(
+            evaluation.fritzbox_anomalies, max_suggestions=3
+        )
+        if not suggestions:
+            return []
+        out: list[str] = [
+            "\n💡 <b>Known FRITZ!Box Suppression (if benign):</b>",
+            "<i>Add to <code>config/known_fritzbox_rules.json</code>:</i>",
+        ]
+        for suggestion in suggestions:
+            out.append(f"<code>{html.escape(suggestion.to_json_snippet())}</code>")
+        return out
+
     def send_ai_report(
         self,
         report: AISecurityReport,
@@ -283,9 +347,10 @@ class TelegramNotifier:
             logger.warning("Telegram credentials not configured; skipping notification.")
             return False
 
+        brand = "FritzBoxMon" if evaluation.router_source == "fritzbox" else "PfsenseMon"
         emoji = SEVERITY_EMOJI.get(report.severity, "🛡️")
         lines: list[str] = [
-            f"{emoji} <b>[PfsenseMon - {html.escape(report.severity)}] {html.escape(report.title)}</b>",
+            f"{emoji} <b>[{brand} - {html.escape(report.severity)}] {html.escape(report.title)}</b>",
             f"🕒 <i>{evaluation.window_start.strftime('%H:%M')} - {evaluation.window_end.strftime('%H:%M UTC')}</i>",
             "",
             f"<b>Summary:</b>\n{html.escape(report.executive_summary)}",
@@ -312,8 +377,10 @@ class TelegramNotifier:
             lines.append(f"\n<b>📌 Involved IPs:</b> {ips_str}")
 
         lines.extend(self._format_tier1_flow_details_html(evaluation))
+        lines.extend(self._format_fritzbox_anomalies_html(evaluation))
         lines.extend(self._format_endpoint_anomalies_html(evaluation))
         lines.extend(self._format_known_flow_suggestions_html(evaluation))
+        lines.extend(self._format_known_fritzbox_rule_suggestions_html(evaluation))
         lines.extend(self._format_known_endpoint_rule_suggestions_html(evaluation))
 
         lines.append(
@@ -332,8 +399,9 @@ class TelegramNotifier:
         if not self.is_configured or not self.config.telegram_enable_raw_fallback:
             return False
 
+        brand = "FritzBoxMon" if evaluation.router_source == "fritzbox" else "PfsenseMon"
         lines: list[str] = [
-            "⚠️ <b>[PfsenseMon - RAW FALLBACK ALERT]</b>",
+            f"⚠️ <b>[{brand} - RAW FALLBACK ALERT]</b>",
             "<i>Anthropic/LLM API was unreachable, delivering raw anomaly summary:</i>",
             f"<code>{html.escape(error_reason[:160])}</code>",
             "",
@@ -395,8 +463,10 @@ class TelegramNotifier:
                 f"({evaluation.uncorrelated_wan_scanners_count} uncorrelated scanner IPs suppressed in steady mode)</i>"
             )
 
+        lines.extend(self._format_fritzbox_anomalies_html(evaluation))
         lines.extend(self._format_endpoint_anomalies_html(evaluation))
         lines.extend(self._format_known_flow_suggestions_html(evaluation))
+        lines.extend(self._format_known_fritzbox_rule_suggestions_html(evaluation))
         lines.extend(self._format_known_endpoint_rule_suggestions_html(evaluation))
 
         return self._send_html_message("\n".join(lines))
@@ -406,6 +476,19 @@ class TelegramNotifier:
         if not self.is_configured:
             logger.warning("Telegram credentials not configured; skipping graduation notice.")
             return False
+
+        if self.config.router_source == "fritzbox":
+            lines = [
+                "🎓 <b>[FritzBoxMon - Onboarding Completato]</b>",
+                f"<i>La fase iniziale di osservazione ({duration_hours}h) è terminata. "
+                "Da questo momento FritzBoxMon passa automaticamente in modalità <b>A Regime (Steady-State)</b>:</i>",
+                "",
+                "• 🔴 <b>Auth/VPN, Nuovi Dispositivi, Esposizione Porte/UPnP e Picchi Upload</b> continueranno a inviare avvisi immediati.",
+                "• 🟡 <b>Cambi IP WAN di routine e singoli riallineamenti DSL</b> non genereranno più avvisi autonomi (restando salvati in Loki per Grafana/Hermes).",
+                "",
+                "<i>💡 Per riattivare in qualsiasi momento i report completi di onboarding, imposta <code>MONITORING_MODE=onboarding</code> in <code>.env</code>.</i>",
+            ]
+            return self._send_html_message("\n".join(lines))
 
         lines = [
             "🎓 <b>[PfsenseMon - Onboarding Completato]</b>",

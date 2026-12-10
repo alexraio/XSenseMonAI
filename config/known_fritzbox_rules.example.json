@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "fbrule-demo0001",
+      "category": "exposure",
+      "sub_type": "upnp_port_opened",
+      "dst_ip": "192.168.178.40",
+      "port": "3074",
+      "proto": "udp",
+      "mapping_description": "Xbox*",
+      "description": "Allow automatic UPnP Xbox Live port mapping on gaming console",
+      "enabled": false
+    },
+    {
+      "id": "fbrule-demo0002",
+      "category": "wan",
+      "sub_type": "wan_link_down",
+      "time_window_utc": "02:00-04:00",
+      "description": "Suppress nightly ISP Zwangstrennung PPPoE reconnect window",
+      "enabled": false
+    },
+    {
+      "id": "fbrule-demo0003",
+      "category": "device",
+      "sub_type": "guest_device_new",
+      "mac": "00:00:5e:00:53:*",
+      "description": "Ignore expected guest Wi-Fi lab test vendor prefix",
+      "enabled": false
+    }
+  ]
+}

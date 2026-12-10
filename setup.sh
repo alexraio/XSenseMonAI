@@ -23,6 +23,9 @@ readonly SCRIPT_DIR
 # Default CLI flags
 MODE="interactive"
 ENV_FILE="${SCRIPT_DIR}/.env"
+ENV_FILE_EXPLICIT="0"
+ROUTER_ARG=""
+ISOLATED_MODE="0"
 SKIP_DOCKER_DEPLOY="${PFSENSEMON_ENV_ONLY:-0}"
 SKIP_DOCKER_CHECK="${PFSENSEMON_SKIP_DOCKER_CHECK:-0}"
 
@@ -104,7 +107,9 @@ Options:
   --check              Run pre-flight checks and validate existing .env without modifying files
   --test-only          Skip setup and run the interactive E2E smoke test on the active stack
   --non-interactive    Generate .env from environment variables/defaults without interactive prompts
-  --env-file <path>    Target .env file path (default: ./.env)
+  --env-file <path>    Target .env file path (default: ./.env, or ./.env.fritzbox with --isolated)
+  --router <source>    Router backend: 'pfsense' or 'fritzbox'
+  --isolated           Run FRITZ!Box in an isolated Compose stack (ports 3101/5143/5144, .env.fritzbox)
   --version            Print script version and exit
   -h, --help           Show this help message and exit
 
@@ -470,13 +475,25 @@ run_preflight_checks() {
 
   local syslog_port="5140"
   local loki_port="3100"
+  local fb_port="5143"
+  local default_loki="3100"
+  if [[ "$ISOLATED_MODE" == "1" ]]; then
+    default_loki="3101"
+  fi
+  loki_port="$default_loki"
   if [[ -f "$ENV_FILE" ]]; then
     syslog_port="$(read_env_key "$ENV_FILE" "VECTOR_SYSLOG_PORT" "5140")"
-    loki_port="$(read_env_key "$ENV_FILE" "LOKI_HTTP_PORT" "3100")"
+    loki_port="$(read_env_key "$ENV_FILE" "LOKI_HTTP_PORT" "$default_loki")"
+    fb_port="$(read_env_key "$ENV_FILE" "VECTOR_FRITZBOX_PORT" "5143")"
   fi
 
-  check_port_status "udp" "$syslog_port" "pfsensemon-vector"
-  check_port_status "tcp" "$loki_port" "pfsensemon-loki"
+  if [[ "$ISOLATED_MODE" == "1" ]]; then
+    check_port_status "tcp" "$fb_port" "fritzboxmon-vector"
+    check_port_status "tcp" "$loki_port" "fritzboxmon-loki"
+  else
+    check_port_status "udp" "$syslog_port" "pfsensemon-vector"
+    check_port_status "tcp" "$loki_port" "pfsensemon-loki"
+  fi
 
   local host_ip
   host_ip="$(detect_host_ip)"
@@ -540,7 +557,29 @@ validate_existing_env() {
     log_ok "TELEGRAM_CHAT_ID is configured."
   fi
 
+  local r_src
+  r_src="$(read_env_key "$file" "ROUTER_SOURCE" "pfsense")"
+  case "$r_src" in
+    pfsense | fritzbox)
+      log_ok "Valid ROUTER_SOURCE in $(basename "$file"): ${r_src}"
+      ;;
+    *)
+      log_error "Unsupported ROUTER_SOURCE='${r_src}' in ${file} (expected: pfsense, fritzbox)."
+      return 1
+      ;;
+  esac
+
   return 0
+}
+
+generate_random_hex_token() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex 32 2>/dev/null && return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import secrets; print(secrets.token_hex(32))' 2>/dev/null && return 0
+  fi
+  od -An -N32 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' || printf 'fritzboxmon-fallback-token-%s' "$(date +%s)"
 }
 
 # ==============================================================================
@@ -703,6 +742,7 @@ TELEGRAM_ENABLE_RAW_FALLBACK=${CFG_TELEGRAM_ENABLE_RAW_FALLBACK}
 # 3. Network & Service Ports
 # ------------------------------------------------------------------------------
 VECTOR_SYSLOG_PORT=${CFG_VECTOR_SYSLOG_PORT}
+VECTOR_ENDPOINT_PORT=${CFG_VECTOR_ENDPOINT_PORT}
 LOKI_HTTP_PORT=${CFG_LOKI_HTTP_PORT}
 LOKI_INTERNAL_URL=http://loki:3100
 PFSENSE_WAN_INTERFACES=${CFG_PFSENSE_WAN_INTERFACES}
@@ -729,6 +769,24 @@ WHITELIST_EXTERNAL_IPS=${CFG_WHITELIST_EXTERNAL_IPS}
 WHITELIST_OUTBOUND_PORTS=${CFG_WHITELIST_OUTBOUND_PORTS}
 WHITELIST_FLOWS=${CFG_WHITELIST_FLOWS}
 KNOWN_FLOWS_PATH=${CFG_KNOWN_FLOWS_PATH}
+
+# ------------------------------------------------------------------------------
+# 6. Router Backend & AVM FRITZ!Box TR-064 Settings
+# ------------------------------------------------------------------------------
+ROUTER_SOURCE=${CFG_ROUTER_SOURCE}
+FRITZBOX_HOST=${CFG_FRITZBOX_HOST}
+FRITZBOX_PORT=${CFG_FRITZBOX_PORT}
+FRITZBOX_USE_TLS=${CFG_FRITZBOX_USE_TLS}
+FRITZBOX_USER=${CFG_FRITZBOX_USER}
+FRITZBOX_PASSWORD=${CFG_FRITZBOX_PASSWORD}
+FRITZBOX_ROUTER_NAME=${CFG_FRITZBOX_ROUTER_NAME}
+FRITZBOX_POLL_INTERVAL_SECONDS=${CFG_FRITZBOX_POLL_INTERVAL_SECONDS}
+VECTOR_FRITZBOX_PORT=${CFG_VECTOR_FRITZBOX_PORT}
+FRITZBOX_INGEST_TOKEN=${CFG_FRITZBOX_INGEST_TOKEN}
+FRITZBOX_ALLOW_UNAUTHENTICATED=${CFG_FRITZBOX_ALLOW_UNAUTHENTICATED}
+FRITZBOX_AUTH_FAIL_THRESHOLD=${CFG_FRITZBOX_AUTH_FAIL_THRESHOLD}
+FRITZBOX_WAN_RECONNECT_THRESHOLD=${CFG_FRITZBOX_WAN_RECONNECT_THRESHOLD}
+KNOWN_FRITZBOX_RULES_PATH=${CFG_KNOWN_FRITZBOX_RULES_PATH}
 EOF
 
   chmod 600 "$tmp_env"
@@ -736,6 +794,9 @@ EOF
   chmod 600 "$target_file"
   if [[ -d "${SCRIPT_DIR}/config" && ! -f "${SCRIPT_DIR}/config/known_flows.json" ]]; then
     printf '[]\n' > "${SCRIPT_DIR}/config/known_flows.json"
+  fi
+  if [[ "$CFG_ROUTER_SOURCE" == "fritzbox" && -d "${SCRIPT_DIR}/config" && ! -f "${SCRIPT_DIR}/config/known_fritzbox_rules.json" ]]; then
+    printf '{\n  "version": 1,\n  "rules": []\n}\n' > "${SCRIPT_DIR}/config/known_fritzbox_rules.json"
   fi
   log_ok "Saved configuration to ${target_file} (permissions: 0600)."
 }
@@ -777,7 +838,14 @@ load_cfg_defaults() {
   CFG_TELEGRAM_CHAT_ID="$(cfg_val "$src_file" "TELEGRAM_CHAT_ID" "123456789")"
   CFG_TELEGRAM_ENABLE_RAW_FALLBACK="$(cfg_val "$src_file" "TELEGRAM_ENABLE_RAW_FALLBACK" "true")"
   CFG_VECTOR_SYSLOG_PORT="$(cfg_val "$src_file" "VECTOR_SYSLOG_PORT" "5140")"
-  CFG_LOKI_HTTP_PORT="$(cfg_val "$src_file" "LOKI_HTTP_PORT" "3100")"
+  local default_loki_port="3100"
+  local default_ep_port="5142"
+  if [[ "$ISOLATED_MODE" == "1" ]]; then
+    default_loki_port="3101"
+    default_ep_port="5144"
+  fi
+  CFG_VECTOR_ENDPOINT_PORT="$(cfg_val "$src_file" "VECTOR_ENDPOINT_PORT" "$default_ep_port")"
+  CFG_LOKI_HTTP_PORT="$(cfg_val "$src_file" "LOKI_HTTP_PORT" "$default_loki_port")"
   CFG_PFSENSE_WAN_INTERFACES="$(cfg_val "$src_file" "PFSENSE_WAN_INTERFACES" "wan,igb0,em0,vtnet0,pppoe0,ix0,re0,igc0")"
   CFG_ANALYSIS_INTERVAL_MINUTES="$(cfg_val "$src_file" "ANALYSIS_INTERVAL_MINUTES" "15")"
   CFG_MAX_CATCHUP_MINUTES="$(cfg_val "$src_file" "MAX_CATCHUP_MINUTES" "1440")"
@@ -794,6 +862,23 @@ load_cfg_defaults() {
   CFG_WHITELIST_OUTBOUND_PORTS="$(cfg_val "$src_file" "WHITELIST_OUTBOUND_PORTS" "53,80,123,443,465,587,853,993,51820,1194")"
   CFG_WHITELIST_FLOWS="$(cfg_val "$src_file" "WHITELIST_FLOWS" "")"
   CFG_KNOWN_FLOWS_PATH="$(cfg_val "$src_file" "KNOWN_FLOWS_PATH" "config/known_flows.json")"
+  CFG_ROUTER_SOURCE="$(cfg_val "$src_file" "ROUTER_SOURCE" "pfsense")"
+  if [[ -n "$ROUTER_ARG" ]]; then
+    CFG_ROUTER_SOURCE="$ROUTER_ARG"
+  fi
+  CFG_FRITZBOX_HOST="$(cfg_val "$src_file" "FRITZBOX_HOST" "192.168.178.1")"
+  CFG_FRITZBOX_PORT="$(cfg_val "$src_file" "FRITZBOX_PORT" "49443")"
+  CFG_FRITZBOX_USE_TLS="$(cfg_val "$src_file" "FRITZBOX_USE_TLS" "true")"
+  CFG_FRITZBOX_USER="$(cfg_val "$src_file" "FRITZBOX_USER" "fritzboxmon")"
+  CFG_FRITZBOX_PASSWORD="$(cfg_val "$src_file" "FRITZBOX_PASSWORD" "")"
+  CFG_FRITZBOX_ROUTER_NAME="$(cfg_val "$src_file" "FRITZBOX_ROUTER_NAME" "fritzbox")"
+  CFG_FRITZBOX_POLL_INTERVAL_SECONDS="$(cfg_val "$src_file" "FRITZBOX_POLL_INTERVAL_SECONDS" "60")"
+  CFG_VECTOR_FRITZBOX_PORT="$(cfg_val "$src_file" "VECTOR_FRITZBOX_PORT" "5143")"
+  CFG_FRITZBOX_INGEST_TOKEN="$(cfg_val "$src_file" "FRITZBOX_INGEST_TOKEN" "")"
+  CFG_FRITZBOX_ALLOW_UNAUTHENTICATED="$(cfg_val "$src_file" "FRITZBOX_ALLOW_UNAUTHENTICATED" "false")"
+  CFG_FRITZBOX_AUTH_FAIL_THRESHOLD="$(cfg_val "$src_file" "FRITZBOX_AUTH_FAIL_THRESHOLD" "3")"
+  CFG_FRITZBOX_WAN_RECONNECT_THRESHOLD="$(cfg_val "$src_file" "FRITZBOX_WAN_RECONNECT_THRESHOLD" "3")"
+  CFG_KNOWN_FRITZBOX_RULES_PATH="$(cfg_val "$src_file" "KNOWN_FRITZBOX_RULES_PATH" "config/known_fritzbox_rules.json")"
 }
 
 run_env_wizard() {
@@ -819,6 +904,37 @@ run_env_wizard() {
       local bak_file="${ENV_FILE}.bak"
       (umask 077 && cp -f -- "$ENV_FILE" "$bak_file" && chmod 600 "$bak_file")
       log_ok "Created secure backup at ${bak_file} (permissions: 0600)."
+    fi
+  fi
+
+  if [[ -n "$ROUTER_ARG" ]]; then
+    CFG_ROUTER_SOURCE="$ROUTER_ARG"
+    log_info "Router source selected via --router: ${CFG_ROUTER_SOURCE}"
+  else
+    local default_router_idx=1
+    if [[ "$CFG_ROUTER_SOURCE" == "fritzbox" ]]; then
+      default_router_idx=2
+    fi
+    prompt_choice "Select your Router Telemetry Source:" "$default_router_idx" \
+      "pfSense / OPNsense (Syslog UDP 5140)" \
+      "AVM FRITZ!Box (Standalone TR-064 API)"
+    if [[ "$CHOICE_INDEX" -eq 2 ]]; then
+      CFG_ROUTER_SOURCE="fritzbox"
+    else
+      CFG_ROUTER_SOURCE="pfsense"
+    fi
+  fi
+
+  if [[ "$CFG_ROUTER_SOURCE" == "fritzbox" ]]; then
+    print_section "AVM FRITZ!Box TR-064 Configuration"
+    prompt_input "FRITZ!Box IP / Hostname" "$CFG_FRITZBOX_HOST" CFG_FRITZBOX_HOST
+    prompt_input "FRITZ!Box TR-064 TLS Port (default 49443)" "$CFG_FRITZBOX_PORT" CFG_FRITZBOX_PORT
+    prompt_input "FRITZ!Box Dedicated TR-064 Username" "$CFG_FRITZBOX_USER" CFG_FRITZBOX_USER
+    prompt_secret "FRITZ!Box Dedicated User Password" "$CFG_FRITZBOX_PASSWORD" CFG_FRITZBOX_PASSWORD
+    prompt_input "Router Label Name (used in Loki/Grafana)" "$CFG_FRITZBOX_ROUTER_NAME" CFG_FRITZBOX_ROUTER_NAME
+    if [[ -z "$CFG_FRITZBOX_INGEST_TOKEN" || "$CFG_FRITZBOX_INGEST_TOKEN" == "replace-with-random-fritzbox-token" ]]; then
+      CFG_FRITZBOX_INGEST_TOKEN="$(generate_random_hex_token)"
+      log_ok "Generated secure FRITZBOX_INGEST_TOKEN for Vector HTTP ingestion."
     fi
   fi
 
@@ -965,6 +1081,14 @@ run_env_wizard() {
 # ==============================================================================
 # 6. Docker Compose Deployment & Readiness Polling
 # ==============================================================================
+run_compose() {
+  if [[ "$ISOLATED_MODE" == "1" ]]; then
+    (cd "$SCRIPT_DIR" && FRITZBOX_ENV_FILE="$ENV_FILE" docker compose -p fritzboxmon -f docker-compose.fritzbox.yml --env-file "$ENV_FILE" "$@")
+  else
+    (cd "$SCRIPT_DIR" && docker compose --env-file "$ENV_FILE" "$@")
+  fi
+}
+
 deploy_docker_stack() {
   if [[ "$SKIP_DOCKER_DEPLOY" == "1" ]]; then
     log_info "Skipping Docker Compose deployment (PFSENSEMON_ENV_ONLY=1)."
@@ -972,8 +1096,18 @@ deploy_docker_stack() {
   fi
 
   print_section "Step 3: Building & Starting Docker Compose Stack"
-  log_info "Running: docker compose up -d --build"
-  (cd "$SCRIPT_DIR" && docker compose up -d --build)
+  local router_src
+  router_src="$(read_env_key "$ENV_FILE" "ROUTER_SOURCE" "pfsense")"
+  if [[ "$ISOLATED_MODE" == "1" ]]; then
+    log_info "Running: docker compose -p fritzboxmon -f docker-compose.fritzbox.yml --env-file ${ENV_FILE} up -d --build"
+    run_compose up -d --build
+  elif [[ "$router_src" == "fritzbox" ]]; then
+    log_info "Running: docker compose --env-file ${ENV_FILE} --profile fritzbox up -d --build"
+    run_compose --profile fritzbox up -d --build
+  else
+    log_info "Running: docker compose --env-file ${ENV_FILE} up -d --build"
+    run_compose up -d --build
+  fi
 
   local loki_port
   loki_port="$(read_env_key "$ENV_FILE" "LOKI_HTTP_PORT" "3100")"
@@ -993,16 +1127,22 @@ deploy_docker_stack() {
 
   if [[ "$elapsed" -ge "$max_wait" ]]; then
     log_warn "Loki did not respond on ${ready_url} within ${max_wait}s. Showing recent container status:"
-    (cd "$SCRIPT_DIR" && docker compose ps) || true
+    run_compose ps || true
   fi
 
   local svc
-  for svc in pfsensemon-loki pfsensemon-vector pfsensemon-analyzer; do
+  local expected_services="pfsensemon-loki pfsensemon-vector pfsensemon-analyzer"
+  if [[ "$ISOLATED_MODE" == "1" ]]; then
+    expected_services="fritzboxmon-loki fritzboxmon-vector fritzboxmon-collector fritzboxmon-analyzer"
+  elif [[ "$router_src" == "fritzbox" ]]; then
+    expected_services="pfsensemon-loki pfsensemon-vector pfsensemon-analyzer pfsensemon-fritzbox-collector"
+  fi
+  for svc in $expected_services; do
     if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^${svc}$"; then
       log_ok "Container ${svc} is running."
     else
       log_error "Container ${svc} is not running! Recent logs:"
-      (cd "$SCRIPT_DIR" && docker compose logs --tail=20) || true
+      run_compose logs --tail=20 || true
       return 1
     fi
   done
@@ -1017,6 +1157,40 @@ run_smoke_test() {
   fi
 
   print_section "Step 4: End-to-End Synthetic Smoke Test"
+  local router_src
+  router_src="$(read_env_key "$ENV_FILE" "ROUTER_SOURCE" "pfsense")"
+
+  if [[ "$router_src" == "fritzbox" ]]; then
+    prompt_choice "Would you like to run a FRITZ!Box End-to-End smoke test now?" 1 \
+      "Synthetic FRITZ!Box Attack & Baseline Smoke Test (~10s — injects TR-064 events into Vector /v1/fritzbox)" \
+      "Skip smoke test"
+    if [[ "$CHOICE_INDEX" -eq 2 ]]; then
+      log_info "Skipping E2E smoke test. You can run it anytime with: ./setup.sh --test-only"
+      return 0
+    fi
+    prompt_choice "Choose Analyzer execution mode for the test:" 1 \
+      "Live AI + Telegram Alert (verifies full pipeline: Vector -> Loki -> LLM -> Telegram)" \
+      "Dry-Run Mode (verifies Vector -> Loki & Zero-Token filter without calling LLM or Telegram)"
+    local fb_flags=("--router-source" "fritzbox" "--once" "--reset-dedup")
+    if [[ "$CHOICE_INDEX" -eq 2 ]]; then
+      fb_flags+=("--dry-run")
+    fi
+    local fb_token
+    fb_token="$(read_env_key "$ENV_FILE" "FRITZBOX_INGEST_TOKEN" "")"
+    log_info "Injecting synthetic FRITZ!Box TR-064 events into Vector (/v1/fritzbox)..."
+    run_compose exec -T analyzer python /app/scripts/simulate_fritzbox_events.py --url http://vector:5143/v1/fritzbox --token "$fb_token" --scenario all
+    log_info "Waiting 4 seconds for Vector -> Loki ingestion..."
+    sleep 4
+    log_info "Triggering Python AI Analyzer evaluation cycle (${fb_flags[*]})..."
+    if run_compose exec -T analyzer python -m src.main "${fb_flags[@]}"; then
+      log_ok "FRITZ!Box End-to-End smoke test completed!"
+      return 0
+    else
+      log_error "Analyzer returned a non-zero exit code during the smoke test."
+      return 1
+    fi
+  fi
+
   prompt_choice "Would you like to run an End-to-End smoke test now?" 1 \
     "Fast Smoke Test (~10s — injects Tier 1 Outbound C2 & Tier 2 Auth failures, forwarded 1:1 immediately)" \
     "Full 3-Tier Smoke Test (~65s — includes 65-packet WAN Port Scan & waits 60s for Vector reduce flush)" \
@@ -1076,8 +1250,43 @@ print_next_steps() {
   syslog_port="$(read_env_key "$ENV_FILE" "VECTOR_SYSLOG_PORT" "5140")"
   local loki_port
   loki_port="$(read_env_key "$ENV_FILE" "LOKI_HTTP_PORT" "3100")"
+  local router_src
+  router_src="$(read_env_key "$ENV_FILE" "ROUTER_SOURCE" "pfsense")"
 
   print_section "Setup Complete — Next Steps & Integration Guide"
+  if [[ "$router_src" == "fritzbox" ]]; then
+    local fb_host
+    fb_host="$(read_env_key "$ENV_FILE" "FRITZBOX_HOST" "192.168.178.1")"
+    local compose_prefix="docker compose --env-file ${ENV_FILE} --profile fritzbox"
+    if [[ "$ISOLATED_MODE" == "1" ]]; then
+      compose_prefix="docker compose -p fritzboxmon -f docker-compose.fritzbox.yml --env-file ${ENV_FILE}"
+    fi
+    cat <<EOF
+${C_GREEN}${C_BOLD}✔ FritzBoxMon (Standalone Mode) is configured and ready!${C_RESET}
+
+${C_BOLD}1. Verify AVM FRITZ!Box TR-064 User & Permissions:${C_RESET}
+   • WebGUI (${fb_host}): System -> FRITZ!Box Users -> Dedicated Monitoring User
+   • Required permission: FRITZ!Box Settings (read-only TR-064 access)
+   • Also verify: Home Network -> Network -> Network Settings -> Allow access for applications / UPnP status info
+   • Read-only live probe: ${C_CYAN}${compose_prefix} run --rm fritzbox-collector --probe${C_RESET}
+
+${C_BOLD}2. Connect Your Existing Grafana Server:${C_RESET}
+   • Connections -> Data sources -> Add new data source -> Loki
+   • HTTP URL:              ${C_CYAN}${C_BOLD}http://${host_ip}:${loki_port}${C_RESET}
+   • Import Dashboard JSON: ${C_DIM}config/grafana/dashboard-fritzbox.json${C_RESET}
+
+${C_BOLD}3. Configure Hermes Agent Skill:${C_RESET}
+   • Set in ~/.hermes/.env: ${C_CYAN}LOKI_URL=http://${host_ip}:${loki_port}${C_RESET}
+   • Run on Hermes VM:      ${C_DIM}python3 query_pfsense_loki.py fritzbox-summary --hours 24${C_RESET}
+
+${C_BOLD}Useful Day-2 Operations Commands:${C_RESET}
+   • View collector logs:       ${C_CYAN}${compose_prefix} logs -f fritzbox-collector${C_RESET}
+   • View live analyzer logs:   ${C_CYAN}${compose_prefix} logs -f analyzer${C_RESET}
+   • Re-run E2E smoke test:     ${C_CYAN}./setup.sh --test-only --env-file ${ENV_FILE}${C_RESET}
+EOF
+    return 0
+  fi
+
   cat <<EOF
 ${C_GREEN}${C_BOLD}✔ PfsenseMon is configured and ready!${C_RESET}
 
@@ -1128,6 +1337,27 @@ parse_args() {
           exit 1
         fi
         ENV_FILE="$2"
+        ENV_FILE_EXPLICIT="1"
+        shift 2
+        ;;
+      --isolated)
+        ISOLATED_MODE="1"
+        shift
+        ;;
+      --router)
+        if [[ $# -lt 2 ]]; then
+          log_error "--router requires 'pfsense' or 'fritzbox'."
+          exit 1
+        fi
+        case "$2" in
+          pfsense | fritzbox)
+            ROUTER_ARG="$2"
+            ;;
+          *)
+            log_error "Unsupported --router value '$2' (expected: pfsense or fritzbox)."
+            exit 1
+            ;;
+        esac
         shift 2
         ;;
       --version)
@@ -1149,6 +1379,18 @@ parse_args() {
 
 main() {
   parse_args "$@"
+  if [[ "$ISOLATED_MODE" == "1" ]]; then
+    if [[ -z "$ROUTER_ARG" ]]; then
+      ROUTER_ARG="fritzbox"
+    fi
+    if [[ "$ENV_FILE_EXPLICIT" != "1" ]]; then
+      ENV_FILE="${SCRIPT_DIR}/.env.fritzbox"
+    fi
+  elif [[ "$(basename "$ENV_FILE")" == ".env.fritzbox" && -f "${SCRIPT_DIR}/docker-compose.fritzbox.yml" ]]; then
+    if [[ "$MODE" == "test-only" || "$MODE" == "check" ]]; then
+      ISOLATED_MODE="1"
+    fi
+  fi
   print_banner
 
   case "$MODE" in
@@ -1168,6 +1410,9 @@ main() {
         (umask 077 && cp -f -- "$ENV_FILE" "$bak_file" && chmod 600 "$bak_file")
       fi
       load_cfg_defaults "$ENV_FILE"
+      if [[ "$CFG_ROUTER_SOURCE" == "fritzbox" && ( -z "$CFG_FRITZBOX_INGEST_TOKEN" || "$CFG_FRITZBOX_INGEST_TOKEN" == "replace-with-random-fritzbox-token" ) ]]; then
+        CFG_FRITZBOX_INGEST_TOKEN="$(generate_random_hex_token)"
+      fi
       write_env_file "$ENV_FILE"
       deploy_docker_stack
       ;;

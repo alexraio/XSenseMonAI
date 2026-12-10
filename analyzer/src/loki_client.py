@@ -10,7 +10,12 @@ from typing import Any
 
 import httpx
 
-from .models import AISecurityReport, NormalizedEndpointEvent, NormalizedLogEvent
+from .models import (
+    AISecurityReport,
+    NormalizedEndpointEvent,
+    NormalizedFritzBoxEvent,
+    NormalizedLogEvent,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -201,7 +206,101 @@ class LokiClient:
         )
         return events
 
-    def push_ai_report(self, report: AISecurityReport) -> bool:
+    def fetch_fritzbox_events(
+        self,
+        start_time: datetime,
+        end_time: datetime,
+        limit: int = 5000,
+    ) -> list[NormalizedFritzBoxEvent]:
+        """Fetch structured FRITZ!Box TR-064 telemetry events from Grafana Loki."""
+        query = '{app="fritzbox", category!=""}'
+        params: dict[str, Any] = {
+            "query": query,
+            "start": str(int(start_time.timestamp() * 1e9)),
+            "end": str(int(end_time.timestamp() * 1e9)),
+            "limit": limit,
+            "direction": "backward",
+        }
+
+        url = f"{self.base_url}/loki/api/v1/query_range"
+        events: list[NormalizedFritzBoxEvent] = []
+
+        with httpx.Client(timeout=self.timeout) as client:
+            response = client.get(url, params=params)
+            response.raise_for_status()
+            payload = response.json()
+
+        streams = payload.get("data", {}).get("result", [])
+        for stream in streams:
+            stream_labels = stream.get("stream", {})
+            if stream_labels.get("security_tier") == "ai_report":
+                continue
+            default_router = stream_labels.get("router_name", "fritzbox")
+            default_cat = stream_labels.get("category", "system")
+            default_sub = stream_labels.get("sub_type", "unknown")
+            default_sev = stream_labels.get("severity_hint", "info")
+
+            for ts_ns_str, raw_line in stream.get("values", []):
+                try:
+                    ts_dt = datetime.fromtimestamp(int(ts_ns_str) / 1e9, tz=UTC)
+                except (ValueError, TypeError):
+                    ts_dt = datetime.now(tz=UTC)
+
+                try:
+                    parsed = json.loads(raw_line)
+                    if not isinstance(parsed, dict):
+                        parsed = {"raw_log": str(raw_line)}
+                except json.JSONDecodeError:
+                    parsed = {"raw_log": raw_line}
+
+                if parsed.get("event_type") == "ai_security_report":
+                    continue
+
+                events.append(
+                    NormalizedFritzBoxEvent(
+                        timestamp=ts_dt,
+                        schema_version=str(parsed.get("schema_version") or "1.0"),
+                        event_id=str(parsed.get("event_id") or ""),
+                        router_name=str(parsed.get("router_name") or default_router),
+                        router_model=str(parsed.get("router_model") or "AVM FRITZ!Box"),
+                        firmware_version=str(parsed.get("firmware_version") or ""),
+                        category=str(parsed.get("category") or default_cat),
+                        sub_type=str(parsed.get("sub_type") or default_sub),
+                        severity_hint=str(parsed.get("severity_hint") or default_sev),
+                        action=str(parsed.get("action") or "unknown"),
+                        src_ip=str(parsed.get("src_ip") or ""),
+                        dst_ip=str(parsed.get("dst_ip") or ""),
+                        src_mac=str(parsed.get("src_mac") or ""),
+                        src_host=str(parsed.get("src_host") or ""),
+                        interface_type=str(parsed.get("interface_type") or ""),
+                        is_guest=bool(parsed.get("is_guest", False)),
+                        port=int(parsed.get("port") or 0),
+                        internal_port=int(parsed.get("internal_port") or 0),
+                        proto=str(parsed.get("proto") or ""),
+                        mapping_description=str(parsed.get("mapping_description") or ""),
+                        user=str(parsed.get("user") or ""),
+                        public_ip=str(parsed.get("public_ip") or ""),
+                        upload_mbps=float(parsed.get("upload_mbps") or 0.0),
+                        download_mbps=float(parsed.get("download_mbps") or 0.0),
+                        wan_status=str(parsed.get("wan_status") or ""),
+                        raw_log=str(parsed.get("raw_log") or ""),
+                        hit_count=int(parsed.get("hit_count") or 1),
+                    )
+                )
+
+        logger.info(
+            "Fetched %d normalized FRITZ!Box events from Loki between %s and %s",
+            len(events),
+            start_time.isoformat(),
+            end_time.isoformat(),
+        )
+        return events
+
+    def push_ai_report(
+        self,
+        report: AISecurityReport,
+        router_source: str = "pfsense",
+    ) -> bool:
         """Push the structured AI security report back into Loki for Grafana visualization."""
         url = f"{self.base_url}/loki/api/v1/push"
         now_ns = str(int(time.time() * 1e9))
@@ -221,11 +320,12 @@ class LokiClient:
             ensure_ascii=False,
         )
 
+        app_label = "fritzbox" if router_source == "fritzbox" else "pfsense"
         body = {
             "streams": [
                 {
                     "stream": {
-                        "app": "pfsense",
+                        "app": app_label,
                         "security_tier": "ai_report",
                         "severity": report.severity,
                     },

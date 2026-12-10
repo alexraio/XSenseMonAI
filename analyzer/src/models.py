@@ -16,6 +16,7 @@ SecurityTier = Literal[
 
 SeverityLevel = Literal["INFO", "WARNING", "CRITICAL"]
 ActiveMonitoringMode = Literal["onboarding", "steady"]
+RouterSource = Literal["pfsense", "fritzbox"]
 EndpointCategory = Literal["auth", "persistence", "network_socket", "heartbeat", "system"]
 EndpointSeverityHint = Literal["info", "low", "medium", "high", "critical"]
 
@@ -215,11 +216,91 @@ class WanOffenderSummary(BaseModel):
     src_geoip: GeoIPInfo | None = None
 
 
+class NormalizedFritzBoxEvent(BaseModel):
+    """Represents a single normalized FRITZ!Box TR-064 event retrieved from Grafana Loki."""
+
+    timestamp: datetime
+    schema_version: str = "1.0"
+    event_id: str = ""
+    router_name: str = "fritzbox"
+    router_model: str = "AVM FRITZ!Box"
+    firmware_version: str = ""
+    category: str = "system"
+    sub_type: str = "unknown"
+    severity_hint: str = "info"
+    action: str = "unknown"
+    src_ip: str = ""
+    dst_ip: str = ""
+    src_mac: str = ""
+    src_host: str = ""
+    interface_type: str = ""
+    is_guest: bool = False
+    port: int = 0
+    internal_port: int = 0
+    proto: str = ""
+    mapping_description: str = ""
+    user: str = ""
+    public_ip: str = ""
+    upload_mbps: float = 0.0
+    download_mbps: float = 0.0
+    wan_status: str = ""
+    raw_log: str = ""
+    hit_count: int = 1
+
+
+class FritzBoxAnomalySummary(BaseModel):
+    """Aggregated FRITZ!Box security anomaly promoted by the Zero-Token filter."""
+
+    router_name: str = "fritzbox"
+    router_model: str = "AVM FRITZ!Box"
+    firmware_version: str = ""
+    category: str
+    sub_type: str
+    severity_hint: str = "medium"
+    action: str = "unknown"
+    total_hits: int = 1
+    src_ip: str = ""
+    dst_ip: str = ""
+    src_mac: str = ""
+    src_host: str = ""
+    src_mac_vendor: str = ""
+    interface_type: str = ""
+    is_guest: bool = False
+    port: int = 0
+    internal_port: int = 0
+    proto: str = ""
+    mapping_description: str = ""
+    user: str = ""
+    public_ip: str = ""
+    upload_mbps: float = 0.0
+    download_mbps: float = 0.0
+    wan_status: str = ""
+    src_geoip: GeoIPInfo | None = None
+    sample_raw_logs: list[str] = Field(default_factory=list)
+    first_seen: datetime | None = None
+    last_seen: datetime | None = None
+
+
+class FritzBoxTelemetrySnapshot(BaseModel):
+    """Compact contextual telemetry summary for a FRITZ!Box evaluation window."""
+
+    router_name: str = "fritzbox"
+    router_model: str = "AVM FRITZ!Box"
+    firmware_version: str = ""
+    latest_public_ip: str = ""
+    latest_wan_status: str = ""
+    active_devices_observed: int = 0
+    peak_upload_mbps: float = 0.0
+    peak_download_mbps: float = 0.0
+    baseline_or_info_events: int = 0
+
+
 class FilterEvaluationResult(BaseModel):
     """Output of the Zero-Token Pre-Filter evaluation for a time window."""
 
     window_start: datetime
     window_end: datetime
+    router_source: RouterSource = "pfsense"
     active_mode: ActiveMonitoringMode = "onboarding"
     should_invoke_ai: bool = False
     trigger_reasons: list[str] = Field(default_factory=list)
@@ -236,6 +317,10 @@ class FilterEvaluationResult(BaseModel):
     correlated_incidents: list[CorrelatedIncidentBundle] = Field(default_factory=list)
     suppressed_endpoint_rules_count: int = 0
     known_endpoint_rules_context: list[dict[str, Any]] = Field(default_factory=list)
+    fritzbox_anomalies: list[FritzBoxAnomalySummary] = Field(default_factory=list)
+    fritzbox_snapshot: FritzBoxTelemetrySnapshot | None = None
+    suppressed_fritzbox_rules_count: int = 0
+    known_fritzbox_rules_context: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class AISecurityReport(BaseModel):

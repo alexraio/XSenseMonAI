@@ -38,7 +38,7 @@ jobs:
           python -m pip install -r analyzer/requirements.txt pytest ruff
 
       - name: Run Ruff linter
-        run: ruff check analyzer hermes_skill scripts tests
+        run: ruff check analyzer fritzbox-collector hermes_skill scripts tests
 
       - name: Run Pytest unit & regression test suite
         run: pytest -v
@@ -58,11 +58,14 @@ jobs:
             timberio/vector:0.39.0-alpine \
             validate --no-environment /etc/vector/vector.yaml
 
-      - name: Validate docker-compose.yml and build Analyzer image
+      - name: Validate docker-compose.yml and build Analyzer & FRITZ!Box images
         run: |
           cp .env.example .env
           docker compose config -q
+          docker compose --profile fritzbox config -q
+          docker compose -f docker-compose.fritzbox.yml --env-file .env.fritzbox.example config -q
           docker compose build analyzer
+          docker build -t fritzboxmon-collector-ci ./fritzbox-collector
 
       - name: Validate QNAP Endpoint Agent Container Build
         run: docker build -f agent/Dockerfile.qnap agent

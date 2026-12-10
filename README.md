@@ -165,6 +165,7 @@ The fastest way to configure, deploy, and verify `PfsenseMon` on **macOS** or **
 What `./setup.sh` does automatically:
 1. **Host Pre-Flight Checks**: Verifies `docker`, `docker compose` (v2), `curl`, port availability (`UDP 5140`, `TCP 3100`), and detects your Docker host's LAN IP.
 2. **Idempotent `.env` Wizard (`chmod 600`)**:
+   - Prompts you to choose the router telemetry backend (**pfSense / OPNsense** or **AVM FRITZ!Box Standalone TR-064**), or select it directly with `--router fritzbox`.
    - If `.env` already exists, offers to keep it, reconfigure it (creating a `0600` `.env.bak` backup), or jump straight to E2E diagnostics.
    - Guides you through choosing your AI backend (**LM Studio**, **Ollama**, **MiniMax**, **Anthropic Claude**, **OpenRouter**, or custom **OpenAI-compatible**), automatically mapping `localhost` (for host discovery) to `host.docker.internal` (for container runtime).
    - **Live `/v1/models` Auto-Discovery**: Queries your local or cloud endpoint and lets you select the loaded model from a numbered menu.
@@ -175,10 +176,12 @@ What `./setup.sh` does automatically:
 
 Additional CLI modes:
 ```bash
-./setup.sh --check             # Validate pre-flight requirements and existing .env
-./setup.sh --test-only         # Run the interactive E2E smoke test on the running stack
-./setup.sh --non-interactive   # Generate .env from environment variables/defaults
-./setup.sh --help              # Show all options
+./setup.sh --router fritzbox            # Configure AVM FRITZ!Box Standalone mode (.env + --profile fritzbox)
+./setup.sh --router fritzbox --isolated # Safe isolated FRITZ!Box stack (.env.fritzbox, ports 3101/5143/5144)
+./setup.sh --check                      # Validate pre-flight requirements and existing .env
+./setup.sh --test-only                  # Run the interactive E2E smoke test on the running stack
+./setup.sh --non-interactive            # Generate .env from environment variables/defaults
+./setup.sh --help                       # Show all options
 ```
 
 ---
@@ -454,12 +457,46 @@ Every `push` and `pull_request` to `main` triggers two automated GitHub Actions 
 
 ---
 
-## Cross-Platform Endpoint Auditing Agent (`agent/` — Milestone 1)
+## Cross-Platform Endpoint Auditing Agent (`agent/` — Milestone 1 & 2)
 
-PfsenseMon also includes a pure-Go (`CGO_ENABLED=0`), zero-dependency endpoint auditing agent under [`agent/`](agent/README.md) supporting **macOS**, **Linux**, and **QNAP NAS** (with Windows stubs ready for Milestone 2):
-- **Ordered Auto-Discovery (`pfsensemon-agent discover`)**: Automatically probes native auth logs (`journalctl`, `/var/log/auth.log`, `/var/log/secure`, macOS Unified Log, QNAP `/etc/logs/event.log`), persistence targets (`LaunchDaemons`/`LaunchAgents`, `systemd`, `cron`, QNAP `autorun.sh`), and socket attribution (`lsof` / `/proc/net/*`).
+PfsenseMon also includes a pure-Go (`CGO_ENABLED=0`), zero-dependency endpoint auditing agent under [`agent/`](agent/README.md) supporting **macOS**, **Linux**, **Windows**, and **QNAP NAS**:
+- **Ordered Auto-Discovery (`pfsensemon-agent discover`)**: Automatically probes native auth logs (`journalctl`, `/var/log/auth.log`, `/var/log/secure`, macOS Unified Log, Windows Event Log, QNAP `/etc/logs/event.log`), persistence targets (`LaunchDaemons`/`LaunchAgents`, `systemd`, `cron`, Windows Registry/Tasks, QNAP `autorun.sh`), and socket attribution (`lsof` / `/proc/net/*` / `netstat`).
 - **Privacy Profiles (`balanced` | `minimal`)**: `balanced` retains persistence deltas, 60s deduplicated sockets (including `80`/`443`), and secret-redacted `cmdline`; `minimal` strips `cmdline` and tracks only uncommon outbound ports + `LISTEN` sockets.
-- **Cross-Layer Correlation**: Ships gzipped JSON batches with Bearer authentication to Vector (`TCP 5142` -> Loki `{app="endpoint_audit"}`), enabling the unified AI Analyzer to attribute pfSense Tier 1 flows to exact endpoint processes (`binary_path`, `pid`, `user`) and suppress benign host rules via `config/known_endpoint_rules.json`.
+- **Cross-Layer Correlation**: Ships gzipped JSON batches with Bearer authentication to Vector (`TCP 5142` -> Loki `{app="endpoint_audit"}`), enabling the unified AI Analyzer to attribute pfSense Tier 1 flows (or FRITZ!Box WAN spikes) to exact endpoint processes (`binary_path`, `pid`, `user`) and suppress benign host rules via `config/known_endpoint_rules.json`.
+
+---
+
+## AVM FRITZ!Box Standalone Mode (`ROUTER_SOURCE=fritzbox`)
+
+PfsenseMon also supports **standalone monitoring of AVM FRITZ!Box routers** using the official **TR-064 API** (`fritzconnection`) — ideal for home networks without pfSense or for isolated testing alongside an existing pfSenseMon instance.
+
+### Key Capabilities
+- **Zero-Touch FRITZ!OS Compatibility**: Polls official TR-064 HTTPS (`49443`) / HTTP (`49000`) APIs (`fritzbox-collector/`) without modifying FRITZ!OS or relying on unsupported remote syslog.
+- **4 Security Pillars**:
+  1. **Multi-Language Event Log (`DE`/`IT`/`EN`)**: Failed WebGUI/TR-064 logins, WireGuard/IPSec VPN failures, Wi-Fi auth errors, Guest Wi-Fi joins, DNS/configuration changes, and WAN/DSL/PPPoE drops.
+  2. **Device State-Diff (`Hosts:1`)**: Silent first-run baseline (`0` LLM tokens), alerting only on new unknown LAN/Wi-Fi or Guest devices with IEEE OUI vendor resolution.
+  3. **Exposure & Posture State-Diff**: Immediate alerts on new/modified Port Forwarding rules, dynamic **UPnP/PCP** port openings, **DMZ / Exposed Host** changes, remote HTTPS/MyFRITZ! activation, and pending FRITZ!OS updates.
+  4. **WAN Health & Sustained Upload Spikes**: Continuous Grafana throughput telemetry (`wan_telemetry`) plus consecutive-poll upstream spike detection (`upload_traffic_spike`).
+- **Zero-Token Suppression**: Hot-reloaded `config/known_fritzbox_rules.json` (with MAC, hostname, UPnP description, and overnight UTC `time_window_utc` rules) + copy-pasteable Telegram snippets.
+- **Dedicated Grafana Dashboard & Hermes CLI**: Import [`config/grafana/dashboard-fritzbox.json`](config/grafana/dashboard-fritzbox.json) and query via `hermes_skill/query_pfsense_loki.py fritzbox-summary`.
+
+### FRITZ!OS WebGUI Prerequisites (Required)
+1. **Enable TR-064 Application Access**: *Home Network → Network → Network Settings* (IT: *Rete locale → Rete → Impostazioni di rete*, DE: *Heimnetz → Netzwerk → Netzwerkeinstellungen*) → check **Allow access for applications** and **Allow status information over UPnP**.
+2. **Create a Dedicated Monitoring User**: *System → FRITZ!Box Users* → add a local user (e.g. `fritzboxmon`) with **FRITZ!Box Settings** permission only (keep remote Internet access disabled).
+
+### Quick-Start or Isolated Homelab Testing (Alongside Existing pfSenseMon)
+Run the interactive wizard in isolated mode (writes `.env.fritzbox` and uses alternate ports `Loki 3101`, `Vector FRITZ!Box 5143`, `Endpoint 5144` without touching running `pfsensemon-*` containers):
+```bash
+./setup.sh --router fritzbox --isolated
+```
+Or configure manually and probe the router read-only before launching:
+```bash
+cp .env.fritzbox.example .env.fritzbox
+# Edit .env.fritzbox with FRITZBOX_HOST, FRITZBOX_USER, FRITZBOX_PASSWORD, tokens, LLM, and Telegram settings
+docker compose -p fritzboxmon -f docker-compose.fritzbox.yml --env-file .env.fritzbox run --rm fritzbox-collector --probe
+docker compose -p fritzboxmon -f docker-compose.fritzbox.yml --env-file .env.fritzbox up -d --build
+```
+See [`wiki/runbooks/fritzbox-setup-and-testing.md`](wiki/runbooks/fritzbox-setup-and-testing.md) for the complete FRITZ!OS configuration, E2E smoke testing, and TR-064 troubleshooting guide.
 
 ---
 
@@ -478,8 +515,8 @@ XSenseMonAI is continuously evolving from its pfSense/OPNsense roots toward a un
 | Phase | Milestone | Description | Status |
 | :--- | :--- | :--- | :--- |
 | **Phase 1** | **pfSense & OPNsense Core** | 3-Tier hybrid telemetry, Vector 60s aggregation, Zero-Token pre-filter, multi-provider LLM (Cloud & Local), Telegram alerts with GeoIP, and Hermes Agent SOC skill. | ✅ **Production Ready** |
-| **Phase 2** | **DNS-Layer Observability (Unbound DNS)** | Ingest and correlate pfSense/OPNsense Unbound DNS query logs with L3/L4 flows, identifying the real domain names (FQDNs) behind outbound connections and flagging DGA/C2 domains. | 🔄 **In Active Design** |
-| **Phase 3** | **Multi-Brand Router Expansion** | Custom Vector VRL ingestion pipelines and normalized event schemas for **Ubiquiti UniFi OS**, **MikroTik RouterOS**, and **OpenWrt**. | 📋 **Planned** |
+| **Phase 2** | **Cross-Platform Endpoint Agent & AVM FRITZ!Box Standalone** | Pure-Go endpoint auditing agent (`macOS`/`Linux`/`Windows`/`QNAP`) + standalone AVM FRITZ!Box TR-064 security/WAN monitoring (`ROUTER_SOURCE=fritzbox`). | ✅ **Implemented** |
+| **Phase 3** | **DNS-Layer Observability & Additional Routers** | Unbound/dnsmasq FQDN flow correlation plus custom ingestion pipelines for **Ubiquiti UniFi OS**, **MikroTik RouterOS**, and **OpenWrt**. | 📋 **Planned** |
 | **Phase 4** | **Interactive Remediation & SOAR Assistant** | Two-way Telegram bot commands (`/status`, `/investigate <ip>`, `/isolate <host>`) and dynamic firewall alias synchronization for one-tap containment. | 📋 **Planned** |
 
 ---
