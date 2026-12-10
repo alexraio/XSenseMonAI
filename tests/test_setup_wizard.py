@@ -15,8 +15,43 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SETUP_SCRIPT = PROJECT_ROOT / "setup.sh"
 
 
+_APP_ENV_PREFIXES = (
+    "LLM_",
+    "ANTHROPIC_",
+    "OPENAI_",
+    "OPENROUTER_",
+    "OLLAMA_",
+    "TELEGRAM_",
+    "LOKI_",
+    "VECTOR_",
+    "PFSENSE_",
+    "ROUTER_",
+    "FRITZBOX_",
+    "ANALYSIS_",
+    "MAX_CATCHUP_",
+    "MONITORING_",
+    "ONBOARDING_",
+    "WAN_",
+    "OUTBOUND_",
+    "AUTH_EVENT_",
+    "ALERT_DEDUP_",
+    "MAX_PROMPT_",
+    "WHITELIST_",
+    "KNOWN_",
+    "ENABLE_",
+    "ENDPOINT_",
+    "AI_REPORT_",
+    "DHCP_",
+)
+
+
 def _base_env(**overrides: str) -> dict[str, str]:
-    env = os.environ.copy()
+    # Strip workspace .env variables (e.g. auto-loaded by VS Code Test Explorer) so tests stay hermetic
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(_APP_ENV_PREFIXES)
+    }
     env["NO_COLOR"] = "1"
     env["PFSENSEMON_SKIP_DOCKER_CHECK"] = "1"
     env["PFSENSEMON_ENV_ONLY"] = "1"
