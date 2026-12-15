@@ -173,10 +173,11 @@ def fetch_dashboard_overview(
     cursor = start.replace(minute=0, second=0, microsecond=0)
     end_bucket = now.replace(minute=0, second=0, microsecond=0)
     while cursor <= end_bucket:
-        key = cursor.strftime("%H:00")
+        key = cursor.isoformat()
+        label = cursor.strftime("%H:00") if hours <= 24 else cursor.strftime("%m-%d %H:00")
         buckets[key] = {
-            "bucket": key,
-            "timestamp": cursor.isoformat(),
+            "bucket": label,
+            "timestamp": key,
             "tier1": 0,
             "tier2": 0,
             "tier3": 0,
@@ -231,7 +232,7 @@ def fetch_dashboard_overview(
                     continue
 
                 hits = max(1, int(parsed.get("hit_count") or 1))
-                bucket_key = ts_dt.strftime("%H:00")
+                bucket_key = ts_dt.replace(minute=0, second=0, microsecond=0).isoformat()
                 totals["total_events"] += hits
 
                 if stream_kind == "pfsense":
@@ -885,6 +886,10 @@ def fetch_discovered_devices(
                             "last_seen": ts_iso,
                         }
                     else:
+                        if existing["source"] == "ptr":
+                            existing["source"] = "dhcp"
+                        if not existing["interface"] and iface.lower() not in {"", "unknown", "dhcp"}:
+                            existing["interface"] = iface
                         if host and not existing["hostname"]:
                             existing["hostname"] = host
                         if mac and not existing["mac"]:
@@ -915,6 +920,8 @@ def fetch_discovered_devices(
                             "last_seen": agent["last_seen"],
                         }
                     else:
+                        if existing["source"] == "ptr":
+                            existing["source"] = "endpoint_agent"
                         existing["has_agent"] = True
                         existing["agent_os"] = agent["host_os"]
                         existing["agent_status"] = agent["status"]
@@ -961,10 +968,16 @@ def fetch_discovered_devices(
                             "last_seen": ts_iso,
                         }
                     else:
+                        if existing["source"] == "ptr":
+                            existing["source"] = "fritzbox"
+                        if not existing["interface"]:
+                            existing["interface"] = "guest" if parsed.get("is_guest") else iface_type.lower()
                         if host and not existing["hostname"]:
                             existing["hostname"] = host
                         if mac and not existing["mac"]:
                             existing["mac"] = mac
+                        if ts_iso > (existing["last_seen"] or ""):
+                            existing["last_seen"] = ts_iso
         except Exception as exc:  # noqa: BLE001
             logger.debug("FRITZ!Box device merge failed: %s", exc)
 

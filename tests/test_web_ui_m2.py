@@ -1050,3 +1050,148 @@ def test_rule_advisor_suggestions_across_all_three_types(
         assert admin.post("/api/rules/endpoint", json=ep_rule).status_code == 201
         res_after = viewer.get("/api/rules/suggestions")
         assert res_after.json()["endpoint_rules"] == []
+
+
+def test_dashboard_overview_hourly_buckets_no_wraparound_24h_and_72h(monkeypatch: Any) -> None:
+    now = datetime.now(tz=UTC)
+    cur_hour_dt = now.replace(minute=0, second=5, microsecond=0)
+    prev_24h_dt = cur_hour_dt - timedelta(hours=24)
+    prev_72h_dt = cur_hour_dt - timedelta(hours=72)
+
+    ns_cur = str(int(cur_hour_dt.timestamp() * 1e9))
+    ns_24h = str(int(prev_24h_dt.timestamp() * 1e9))
+    ns_72h = str(int(prev_72h_dt.timestamp() * 1e9))
+
+    def fake_query(_url: str, query: str, *_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+        if 'security_tier="tier_3_wan_blocked"' in query:
+            return [
+                {
+                    "stream": {"app": "pfsense", "security_tier": "tier_3_wan_blocked"},
+                    "values": [
+                        [ns_cur, json.dumps({"hit_count": 42})],
+                        [ns_24h, json.dumps({"hit_count": 7})],
+                        [ns_72h, json.dumps({"hit_count": 11})],
+                    ],
+                }
+            ]
+        return []
+
+    monkeypatch.setattr(loki_reader, "check_loki_ready", lambda _u: True)
+    monkeypatch.setattr(loki_reader, "_query_loki_range", fake_query)
+
+    ov_24 = loki_reader.fetch_dashboard_overview("http://127.0.0.1:3100", hours=24)
+    series_24 = ov_24["hourly_series"]
+    assert len(series_24) == 25
+    timestamps_24 = [b["timestamp"] for b in series_24]
+    assert timestamps_24 == sorted(timestamps_24)
+    assert len(set(timestamps_24)) == 25
+    assert series_24[-1]["tier3"] == 42
+    assert series_24[0]["tier3"] == 7
+
+    ov_72 = loki_reader.fetch_dashboard_overview("http://127.0.0.1:3100", hours=72)
+    series_72 = ov_72["hourly_series"]
+    assert len(series_72) == 73
+    timestamps_72 = [b["timestamp"] for b in series_72]
+    assert timestamps_72 == sorted(timestamps_72)
+    assert len(set(timestamps_72)) == 73
+    assert series_72[-1]["tier3"] == 42
+    assert series_72[0]["tier3"] == 11
+
+
+def test_discovered_devices_upgrades_ptr_source_on_dhcp_and_agent(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    leases_file = state_dir / "dhcp_leases.json"
+    now = datetime.now(tz=UTC)
+    ns_now = str(int(now.timestamp() * 1e9))
+
+    leases_file.write_text(
+        json.dumps(
+            {
+                "updated_at": now.isoformat(),
+                "leases": [
+                    {
+                        "ip": "192.168.1.50",
+                        "mac": "",
+                        "hostname": "host-a",
+                        "interface": "",
+                        "source": "ptr",
+                        "updated_at": (now - timedelta(hours=1)).isoformat(),
+                    },
+                    {
+                        "ip": "192.168.1.51",
+                        "mac": "",
+                        "hostname": "host-b",
+                        "interface": "",
+                        "source": "ptr",
+                        "updated_at": (now - timedelta(hours=1)).isoformat(),
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def fake_query(_url: str, query: str, *_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+        if 'security_tier="tier_0_dhcp_identity"' in query:
+            return [
+                {
+                    "stream": {"app": "pfsense", "security_tier": "tier_0_dhcp_identity"},
+                    "values": [
+                        [
+                            ns_now,
+                            json.dumps(
+                                {
+                                    "src_ip": "192.168.1.50",
+                                    "client_hostname": "host-a",
+                                    "client_mac": "00:00:5e:00:53:50",
+                                    "interface": "igc1",
+                                }
+                            ),
+                        ]
+                    ],
+                }
+            ]
+        if 'app="endpoint_audit"' in query:
+            return [
+                {
+                    "stream": {"app": "endpoint_audit", "host": "host-b"},
+                    "values": [
+                        [
+                            ns_now,
+                            json.dumps(
+                                {
+                                    "host": "host-b",
+                                    "host_os": "darwin",
+                                    "host_ips": ["192.168.1.51"],
+                                    "host_macs": ["00:00:5e:00:53:51"],
+                                    "category": "heartbeat",
+                                    "sub_type": "agent_heartbeat",
+                                }
+                            ),
+                        ]
+                    ],
+                }
+            ]
+        return []
+
+    monkeypatch.setattr(loki_reader, "check_loki_ready", lambda _u: True)
+    monkeypatch.setattr(loki_reader, "_query_loki_range", fake_query)
+
+    result = loki_reader.fetch_discovered_devices(
+        "http://127.0.0.1:3100",
+        state_dir,
+        hours=24,
+        enable_ptr_fallback=False,
+    )
+    by_ip = {d["ip"]: d for d in result["devices"]}
+    assert by_ip["192.168.1.50"]["source"] == "dhcp"
+    assert by_ip["192.168.1.50"]["mac"] == "00:00:5e:00:53:50"
+    assert by_ip["192.168.1.50"]["interface"] == "igc1"
+
+    assert by_ip["192.168.1.51"]["source"] == "endpoint_agent"
+    assert by_ip["192.168.1.51"]["has_agent"] is True
+    assert by_ip["192.168.1.51"]["mac"] == "00:00:5e:00:53:51"
+

@@ -40,6 +40,37 @@ import { useAuth } from '@/lib/auth'
 type NetworkTab = 'devices' | 'agents' | 'enroll' | 'events'
 type AgentPlatform = 'macos' | 'linux' | 'windows' | 'qnap'
 
+function formatDeviceSource(source: string): { label: string; title: string } {
+  switch (source) {
+    case 'dhcp':
+      return {
+        label: 'DHCP',
+        title: 'Learned from pfSense DHCP lease syslog (IP, MAC, hostname).',
+      }
+    case 'ptr':
+      return {
+        label: 'DNS (PTR)',
+        title:
+          'Hostname resolved via Reverse DNS (PTR) before a DHCP renewal was observed. MAC address populates automatically on next DHCP renewal or Endpoint Agent heartbeat.',
+      }
+    case 'endpoint_agent':
+      return {
+        label: 'Agent',
+        title: 'Reported directly by an enrolled Endpoint Audit Agent.',
+      }
+    case 'fritzbox':
+      return {
+        label: 'FRITZ!Box',
+        title: 'Discovered via FRITZ!Box TR-064 host table.',
+      }
+    default:
+      return {
+        label: source || '-',
+        title: '',
+      }
+  }
+}
+
 export function NetworkPage() {
   const { user } = useAuth()
   const isAdmin = user?.role === 'admin'
@@ -372,11 +403,20 @@ export function NetworkPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-subtle)] text-[12.5px]">
-                  {filteredDevices.map((dev: DiscoveredDevice) => (
+                  {filteredDevices.map((dev: DiscoveredDevice) => {
+                    const srcMeta = formatDeviceSource(dev.source)
+                    return (
                     <tr key={`${dev.ip}-${dev.mac}`} className="hover:bg-[var(--bg-surface-hover)]/40">
                       <td className="px-3 py-2 font-mono text-[12px]">{dev.ip}</td>
                       <td className="px-3 py-2 font-medium">{dev.hostname || '-'}</td>
-                      <td className="px-3 py-2 font-mono text-[12px] text-[var(--text-secondary)]">
+                      <td
+                        className="px-3 py-2 font-mono text-[12px] text-[var(--text-secondary)]"
+                        title={
+                          !dev.mac && dev.source === 'ptr'
+                            ? 'DNS PTR records do not carry Layer-2 MAC addresses; MAC will populate on the next DHCP renewal or Endpoint Agent enrollment.'
+                            : undefined
+                        }
+                      >
                         <div>{dev.mac || '-'}</div>
                         {dev.vendor && (
                           <div className="font-sans text-[11px] text-[var(--text-muted)]">
@@ -386,7 +426,9 @@ export function NetworkPage() {
                       </td>
                       <td className="px-3 py-2 font-mono text-[12px]">{dev.interface || '-'}</td>
                       <td className="px-3 py-2">
-                        <Badge tone="neutral">{dev.source}</Badge>
+                        <span title={srcMeta.title}>
+                          <Badge tone="neutral">{srcMeta.label}</Badge>
+                        </span>
                       </td>
                       <td className="px-3 py-2">
                         {dev.has_agent ? (
@@ -404,7 +446,8 @@ export function NetworkPage() {
                         {dev.last_seen ? new Date(dev.last_seen).toLocaleString() : '-'}
                       </td>
                     </tr>
-                  ))}
+                    )
+                  })}
                   {!devicesQuery.isLoading && filteredDevices.length === 0 && (
                     <tr>
                       <td colSpan={7} className="px-4 py-8 text-center text-[var(--text-muted)]">

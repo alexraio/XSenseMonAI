@@ -33,6 +33,7 @@ import {
   type ServiceStatusItem,
 } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
+import { getReportLanguageOptions } from '@/lib/constants'
 
 const STEPS = [
   { id: 1, label: 'Welcome & Host' },
@@ -917,13 +918,13 @@ export function WizardPage() {
                 <Select
                   value={aiLanguage}
                   onChange={(e) => setAiLanguage(e.target.value)}
-                  className="w-48"
+                  className="w-52"
                 >
-                  <option value="Italian">Italian</option>
-                  <option value="English">English</option>
-                  <option value="German">German</option>
-                  <option value="French">French</option>
-                  <option value="Spanish">Spanish</option>
+                  {getReportLanguageOptions(aiLanguage).map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </Select>
               </KeyValueRow>
             </KeyValueTable>

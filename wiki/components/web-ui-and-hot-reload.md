@@ -40,6 +40,8 @@ The **XSenseMon** Web UI (`web/`) provides a clean, utilitarian control plane in
 ## Guided Setup Wizard & Double-NAT DMZ Handling
 
 - **1-Click `.env` Migration**: Detects existing `.env` variables passed via Compose (`required: false`) and offers 1-click import without exposing plaintext secrets.
+- **Dashboard Telemetry Volume (`loki_reader.py`, `DashboardPage.tsx`)**:
+  - `fetch_dashboard_overview()` keys hourly buckets by full UTC ISO hour timestamp (`timestamp`) rather than `HH:00` strings so 24h and 72h ranges remain strictly chronological without wrap-around collisions, while the React Recharts `AreaChart` formats ticks and tooltip ranges in the browser's local timezone.
 - **Router & Double-NAT DMZ Discovery ([`discovery_service.py`](../../web/backend/discovery_service.py), [`loki_reader.py`](../../web/backend/loki_reader.py))**:
   - Passive Loki `{app="pfsense"}` inspection discovers gateway IPs, interfaces, and RFC1918 WAN traffic patterns, while probing an optional upstream FRITZ!Box (`192.168.178.1`).
   - When pfSense sits behind an upstream FRITZ!Box in DMZ (`pfsense_double_nat_dmz=true`), `router_source` stays `pfsense`, `<wan_iface>:WAN:<dmz_subnet>` context is preserved, and `fritzbox-collector` remains in **Standby**.

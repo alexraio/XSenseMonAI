@@ -208,9 +208,18 @@ export function DashboardPage() {
                 <span>Telemetry Volume ({hours}h)</span>
               </div>
               <div className="flex items-center gap-3 text-[11.5px] text-[var(--text-secondary)]">
-                <span>Tier 3 Blocks</span>
-                <span>Tier 2 Auth</span>
-                <span>Tier 1 Outbound</span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-[var(--accent)]" />
+                  Tier 3 Blocks
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-[var(--status-warn)]" />
+                  Tier 2 Auth
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-[var(--status-crit)]" />
+                  Tier 1 Outbound
+                </span>
               </div>
             </div>
             <div className="h-60 w-full">
@@ -218,11 +227,29 @@ export function DashboardPage() {
                 <AreaChart data={data?.hourly_series || []} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
                   <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="3 3" vertical={false} />
                   <XAxis
-                    dataKey="bucket"
+                    dataKey="timestamp"
                     stroke="var(--chart-axis)"
                     fontSize={11}
                     tickLine={false}
                     axisLine={false}
+                    tickFormatter={(value: string) => {
+                      const dt = new Date(value)
+                      if (Number.isNaN(dt.getTime())) return value
+                      if (hours <= 24) {
+                        return dt.toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          hour12: false,
+                        })
+                      }
+                      return dt.toLocaleString([], {
+                        month: 'short',
+                        day: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        hour12: false,
+                      })
+                    }}
                   />
                   <YAxis
                     stroke="var(--chart-axis)"
@@ -231,6 +258,23 @@ export function DashboardPage() {
                     axisLine={false}
                   />
                   <Tooltip
+                    labelFormatter={(value) => {
+                      const dt = new Date(String(value))
+                      if (Number.isNaN(dt.getTime())) return String(value)
+                      const end = new Date(dt.getTime() + 59 * 60 * 1000)
+                      const datePart = dt.toLocaleDateString([], { month: 'short', day: 'numeric' })
+                      const startPart = dt.toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        hour12: false,
+                      })
+                      const endPart = end.toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        hour12: false,
+                      })
+                      return `${datePart}, ${startPart} – ${endPart}`
+                    }}
                     contentStyle={{
                       backgroundColor: 'var(--bg-surface)',
                       border: '1px solid var(--border-strong)',
