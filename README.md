@@ -58,6 +58,7 @@ While XSenseMonAI was born with deep, native integration for **pfSense** and **O
 
 ## Tech Stack
 
+- **Web Control Plane (`web/`)**: **FastAPI** + **React 19 / TypeScript / Vite / Tailwind CSS** (`http://<host>:8080` & optional self-signed HTTPS `:8443`), encrypted SQLite WAL runtime store (`shared/runtime_store/`), and zero-Docker-socket hot-reload (`Vector --watch-config` + live Python service reload)
 - **Log Ingestion & Edge Aggregation**: [Vector](https://vector.dev/) (`timberio/vector:0.39.0-alpine`) using VRL (Vector Remap Language)
 - **Log Storage**: [Grafana Loki](https://grafana.com/oss/loki/) (`grafana/loki:3.0.0`) with 30-day automatic TSDB retention
 - **Visualization**: Integrates as a Data Source into your **existing Grafana server** (pre-built dashboard included)
@@ -154,7 +155,30 @@ PfsenseMon/
 
 ---
 
-## Interactive Quick-Start Wizard (`./setup.sh`)
+## Zero-Config Web UI Quick-Start (`XSenseMon`)
+
+No `.env` file is required to get started. Launch the full stack with one command:
+
+```bash
+docker compose up -d
+```
+
+Then open **`http://<docker-host-ip>:8080`** (or **`https://<docker-host-ip>:8443`** with the auto-generated self-signed TLS certificate) in your browser:
+
+1. **Admin Bootstrap**: Create your local administrator account on first launch (Dark theme default, switchable anytime between Dark, Light, and System).
+2. **1-Click `.env` Import (Optional)**: If an existing `.env` file is present, the wizard offers one-click migration into the encrypted runtime store.
+3. **Router & Topology Auto-Discovery**:
+   - **pfSense / OPNsense**: Displays `<host>:5140 (UDP)` setup instructions, passively inspects live syslog in Loki to auto-discover gateway IPs/interfaces/subnets, and provides a dedicated **Behind Upstream Router / FRITZ!Box DMZ (Double-NAT)** mode (keeping `fritzbox-collector` safely in Standby).
+   - **AVM FRITZ!Box Standalone (TR-064)**: Probes `192.168.178.1:49443` and validates credentials, model, firmware, and WAN speeds.
+4. **AI Engine Auto-Discovery**: Scans local **Ollama** (`11434`) and **LM Studio** (`1234`) endpoints or validates **MiniMax / Anthropic / OpenRouter / OpenAI** credentials.
+5. **Web UI-Only or Telegram Alerts**: Telegram notifications are optional—security reports are always available in the Web UI and Loki.
+6. **Suppression Rules & 1-Click Report Suppress (`/rules`, `/reports`)**: Visually add, toggle, and delete `known_flows.json`, `known_endpoint_rules.json`, `known_fritzbox_rules.json`, and Global Whitelists—or apply suggested suppression rules in one click directly inside AI Security Reports.
+7. **Network Devices, Endpoint Agents & Event Explorer (`/network`)**: Inspect discovered LAN hosts (`DHCP` + `Endpoint Agent` + `FRITZ!Box`), monitor connected Go endpoint agents (`online`/`stale`/`offline`), generate/rotate tokens and copy per-OS install commands (macOS, Linux, Windows, QNAP), and search recent Loki events with inline rule suppression.
+8. **Automatic Hot-Reload**: Changing settings or rules in the Web UI updates Vector (`--watch-config` `SIGHUP`), the Python Analyzer, and the FRITZ!Box Collector automatically without manual Docker restarts or mounting `/var/run/docker.sock`.
+
+---
+
+## Interactive CLI Quick-Start Wizard (`./setup.sh`)
 
 The fastest way to configure, deploy, and verify `PfsenseMon` on **macOS** or **Linux** (requiring zero Python packages on the host—just `bash`, `curl`, and `docker compose`) is the interactive Quick-Start wizard:
 

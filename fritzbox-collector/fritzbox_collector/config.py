@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 
@@ -83,4 +85,45 @@ class CollectorConfig:
             upload_spike_min_ratio=float(os.getenv("FRITZBOX_UPLOAD_SPIKE_MIN_RATIO", "0.80")),
             download_spike_mbps=float(os.getenv("FRITZBOX_DOWNLOAD_SPIKE_MBPS", "0.0")),
             spike_consecutive_polls=int(os.getenv("FRITZBOX_SPIKE_CONSECUTIVE_POLLS", "3")),
+        )
+
+    @classmethod
+    def from_runtime_settings(
+        cls,
+        settings: Mapping[str, Any],
+        vector_url_override: str | None = None,
+    ) -> CollectorConfig:
+        """Build CollectorConfig from decrypted RuntimeStore settings dictionary."""
+        use_tls = bool(settings.get("fritzbox_use_tls", True))
+        default_port = 49443 if use_tls else 49000
+        raw_port = settings.get("fritzbox_port")
+        port = int(raw_port) if raw_port else default_port
+        vector_url = (
+            vector_url_override
+            or os.getenv("VECTOR_FRITZBOX_URL")
+            or "http://vector:5143/v1/fritzbox"
+        ).strip()
+
+        return cls(
+            fritzbox_host=str(settings.get("fritzbox_host") or "192.168.178.1").strip(),
+            fritzbox_port=port,
+            fritzbox_user=str(settings.get("fritzbox_user") or "").strip(),
+            fritzbox_password=str(settings.get("fritzbox_password") or "").strip(),
+            fritzbox_use_tls=use_tls,
+            fritzbox_router_name=str(settings.get("fritzbox_router_name") or "fritzbox").strip(),
+            poll_interval_seconds=max(
+                15, int(settings.get("fritzbox_poll_interval_seconds") or 60)
+            ),
+            vector_url=vector_url,
+            ingest_token=str(settings.get("fritzbox_ingest_token") or "").strip(),
+            http_timeout_seconds=float(os.getenv("FRITZBOX_HTTP_TIMEOUT_SECONDS", "15.0")),
+            state_file_path=Path(
+                os.getenv("FRITZBOX_STATE_FILE", "/app/state/fritzbox_collector_state.json")
+            ),
+            upload_spike_mbps=float(settings.get("fritzbox_upload_spike_mbps") or 0.0),
+            upload_spike_min_ratio=float(settings.get("fritzbox_upload_spike_min_ratio") or 0.80),
+            download_spike_mbps=float(settings.get("fritzbox_download_spike_mbps") or 0.0),
+            spike_consecutive_polls=max(
+                1, int(settings.get("fritzbox_spike_consecutive_polls") or 3)
+            ),
         )

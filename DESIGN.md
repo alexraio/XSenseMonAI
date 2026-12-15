@@ -422,3 +422,35 @@ Every endpoint event shipped to Vector `POST /v1/events` (gzipped JSON array or 
 | **D32** | **Official TR-064 polling (`fritzconnection`)** | Remote `capture.lua` or `data.lua` scraping | 100% compatible with stock FRITZ!OS across DSL/Cable/Fiber models, low CPU impact on devices like 7530, resilient to firmware updates. |
 | **D33** | **Dedicated `fritzbox-collector` container -> Vector `TCP 5143` (`/v1/fritzbox`) -> Loki `{app="fritzbox"}`** | Embedding polling inside `analyzer/` | Decouples 60s continuous telemetry collection (for Grafana/Hermes) from periodic AI analysis windows and keeps Vector as the single fail-closed Bearer ingestion gateway. |
 | **D34** | **Automatic First-Run Baseline + `known_fritzbox_rules.json`** | Full initial AI posture audit or env-only exclusions | Prevents alert storms on existing LAN devices, DMZ rules, and ISP Zwangstrennung while giving one-tap Telegram suppression UX. |
+
+---
+
+## 13. XSenseMon Web UI & Zero-Docker-Socket Hot-Reload Control Plane (`feature/web-ui`)
+
+### 13.1 Understanding Lock & Design Decisions (Milestone 1)
+- **User-First Zero-Config Boot**: `docker-compose.yml` marks `.env` as optional (`required: false`) so new users start the full stack with a single `docker compose up -d` and complete onboarding through `http://<host>:8080` (or `https://<host>:8443` with auto-generated self-signed TLS). Existing `.env` files are detected automatically and offered as a 1-click import inside the Setup Wizard.
+- **Dedicated `web` Container (FastAPI + Static React SPA)**: Multi-stage Docker build (`node:22-alpine` -> `python:3.12-slim` at deterministic UID/GID `10001:10001` shared with `analyzer` and `fritzbox-collector`). Zero Node.js runtime in production; zero CORS surface.
+- **Frontend Stack & Visual Language**: React 19 + TypeScript + Vite + Tailwind CSS v4 + Radix UI + Lucide SVG icons + Recharts. Clean utilitarian layout inspired by **Xormon** and **TrueNAS** (zero emojis, tabular numerals, key-value settings tables, Dark theme default with instant Light / Dark / System switcher).
+- **Zero-Docker-Socket Hot-Reload**:
+  - **Shared SQLite WAL Store (`shared/runtime_store/db.py`)**: Persists runtime settings (`config_version`), Fernet-encrypted secrets (`0600` `.secret.key`), `scrypt` local users (`admin`/`readonly`), HttpOnly sessions, personal API keys (`xsm_...`), service heartbeats, structured AI reports, and manual analysis triggers.
+  - **Vector Live Reload (`--watch-config --config-dir /etc/vector/runtime`)**: `web` atomically renders `/app/runtime/vector.yaml` from the immutable `config/vector/vector.yaml` template whenever `PFSENSE_WAN_INTERFACES`, `WHITELIST_OUTBOUND_PORTS`, or ingest tokens change, triggering an instant `SIGHUP` pipeline reload without restarting containers or mounting `/var/run/docker.sock`.
+  - **Idle-Aware Python Services**: Both `analyzer` and `fritzbox-collector` watch `config_version` in SQLite every 2–3 seconds, hot-reloading their configuration and entering `waiting_setup` or `standby` cleanly when idle.
+- **pfSense Primary + Upstream FRITZ!Box DMZ (Double-NAT)**:
+  - The Setup Wizard and Settings include an explicit **"Behind Upstream Router / FRITZ!Box DMZ (Double-NAT)"** toggle plus passive Loki syslog auto-discovery and upstream FRITZ!Box reachability probing. This preserves `router_source="pfsense"`, maps `<wan_iface>:WAN:<dmz_subnet>`, and keeps `fritzbox-collector` in `standby` rather than switching to standalone FRITZ!Box mode.
+- **Web UI-Only Alerting**: Telegram is optional during onboarding (`telegram_enabled=false` by default). AI security reports are always saved to Loki and SQLite for inspection in the Web UI.
+
+| Decision | Choice | Alternative Rejected | Rationale |
+|---|---|---|---|
+| **D35** | **Native Hot-Reload (SQLite WAL + Vector `--watch-config`)** | Mounting `/var/run/docker.sock` or `docker-socket-proxy` | Zero host root privilege escalation, instant sub-second/2s propagation, works identically on macOS Docker Desktop, Linux, NAS, and Portainer. |
+| **D36** | **Dedicated `web` container serving FastAPI + compiled React SPA** | Nginx + separate API container; embedding inside `analyzer` | Single port/origin (`8080`/`8443`), clean separation from analysis loops, minimal image footprint. |
+| **D37** | **Immutable `config/vector/vector.yaml` template -> atomic runtime render** | Editing `config/vector/vector.yaml` in place | Preserves standalone CLI/`.env` compatibility and all existing Vector VRL CI validation checks. |
+| **D38** | **Dual HTTP `:8080` + auto-generated self-signed HTTPS `:8443`** | HTTP-only | Works out of the box behind reverse proxies while offering immediate encrypted LAN access with dynamic cookie `Secure` flag handling. |
+
+### 13.2 Milestone 2 Capabilities (Implemented)
+- **Suppression Rules CRUD & Rule Advisor (`/rules`, `web/backend/routers/rules.py`)**: Visual management of `config/known_flows.json`, `config/known_endpoint_rules.json`, `config/known_fritzbox_rules.json`, and Global Whitelists (`WHITELIST_INTERNAL_IPS`, `WHITELIST_EXTERNAL_IPS`, `WHITELIST_OUTBOUND_PORTS`, `WHITELIST_FLOWS`). Supports atomic rule editing (`PUT /api/rules/{flows|endpoint|fritzbox}/{rule_id}` preserving `created_at` while replacing stale selector-hashed IDs) and a collapsible **Rule Advisor** (`GET /api/rules/suggestions?hours=24|168`) for all 3 rule types combining Zero-Token Loki candidates and recent AI report suggestions with broad-wildcard warnings. The `web` image reuses `analyzer/src/known_*.py` directly to prevent schema/hashing drift, enforces a **Review & Edit before save** workflow (including draft/disabled saves and catch-all rejection `HTTP 400`), enforces `admin` RBAC + audit logging, and triggers Vector hot-reload on port whitelist updates.
+- **Review & Suppress from AI Security Reports (`POST /api/reports/{id}/suppress`)**: `analyzer/src/main.py` persists deterministic `suggested_rules` (`suggested_rules_json` in `ai_reports` via idempotent SQLite `ALTER TABLE` migration), allowing admins to review/adjust suggested rules in `RuleEditorModal` before suppressing with live `already_suppressed` state tracking.
+- **Network & Endpoints (`/network`, `web/backend/routers/network.py`)**:
+  - **Devices**: Read-only mount of `analyzer_state:/app/analyzer_state:ro` (`dhcp_leases.json`) merged with Loki DHCP (`tier_0_dhcp_identity`), `{app="fritzbox"}`, `{app="endpoint_audit"}`, parallel TTL-cached PTR fallback resolution (`0.5s` deadline), offline MAC OUI vendor lookup, and `pfsense_interface_context` subnet mapping.
+  - **Endpoint Agents & Enrollment**: Live agent status aggregation (`online`/`stale`/`offline`) plus platform-tailored copy-paste install commands (macOS, Linux, Windows, QNAP NAS) with admin-gated Bearer token reveal and rotation (auto-reloading Vector).
+  - **Event Explorer**: Bounded, allowlisted LogQL queries (`source`, `tier`, `minutes`, substring search) excluding `ai_report` streams, with tailored summaries for DHCP leases and pfSense auth daemons, expandable JSON/raw details, and Review & Suppress modals.
+

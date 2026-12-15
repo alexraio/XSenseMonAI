@@ -5,11 +5,14 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import signal
 import sys
 import time
 from collections.abc import Iterable
+from pathlib import Path
 from types import FrameType
+from typing import Any
 
 from .config import CollectorConfig
 from .shipper import VectorFritzBoxShipper
@@ -126,7 +129,21 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    config = CollectorConfig.from_env()
+    runtime_db_path = os.getenv("RUNTIME_DB_PATH", "").strip()
+    runtime_store: Any | None = None
+    loaded_version = 0
+
+    if runtime_db_path and not (args.probe or args.once or args.dry_run):
+        from runtime_store import RuntimeStore
+
+        runtime_store = RuntimeStore(Path(runtime_db_path))
+        raw_settings = runtime_store.get_raw_settings()
+        loaded_version = runtime_store.get_config_version()
+        config = CollectorConfig.from_runtime_settings(raw_settings)
+    else:
+        raw_settings = {}
+        config = CollectorConfig.from_env()
+
     _configure_logging(secrets=[config.fritzbox_password, config.ingest_token])
 
     client = FritzBoxTR064Client(config=config)
@@ -158,8 +175,8 @@ def main() -> int:
 
     killer = _GracefulKiller()
     logger.info(
-        "FRITZ!Box TR-064 collector started (router=%s, host=%s:%d, tls=%s, interval=%ds, vector=%s)",
-        config.fritzbox_router_name,
+        "FRITZ!Box TR-064 collector daemon started (runtime_db=%s, host=%s:%d, tls=%s, interval=%ds, vector=%s)",
+        bool(runtime_store),
         config.fritzbox_host,
         config.fritzbox_port,
         config.fritzbox_use_tls,
@@ -167,13 +184,96 @@ def main() -> int:
         config.vector_url,
     )
 
+    def _reload_if_needed() -> tuple[bool, dict[str, Any]]:
+        nonlocal config, client, diff_engine, shipper, loaded_version, raw_settings
+        if runtime_store is None:
+            return False, raw_settings
+        current_ver = runtime_store.get_config_version()
+        if current_ver != loaded_version:
+            raw_settings = runtime_store.get_raw_settings()
+            loaded_version = current_ver
+            config = CollectorConfig.from_runtime_settings(raw_settings)
+            _configure_logging(secrets=[config.fritzbox_password, config.ingest_token])
+            client = FritzBoxTR064Client(config=config)
+            diff_engine = FritzBoxStateDiffEngine(config=config)
+            shipper = VectorFritzBoxShipper(config=config)
+            logger.info(
+                "Hot-reloaded FRITZ!Box collector config (version=%d, source=%s, host=%s)",
+                loaded_version,
+                raw_settings.get("router_source"),
+                config.fritzbox_host,
+            )
+            return True, raw_settings
+        return False, raw_settings
+
+    def _report_heartbeat(status: str, detail: str) -> None:
+        if runtime_store is None:
+            return
+        try:
+            runtime_store.upsert_service_status(
+                service="fritzbox-collector",
+                status=status,
+                applied_config_version=loaded_version,
+                detail=detail,
+            )
+        except Exception as hb_exc:  # noqa: BLE001
+            logger.debug("Heartbeat update skipped: %s", hb_exc)
+
     while not killer.stop_requested:
+        if runtime_store is not None:
+            _, raw_settings = _reload_if_needed()
+            setup_done = bool(raw_settings.get("setup_completed", False))
+            router_src = str(raw_settings.get("router_source") or "pfsense")
+            if not setup_done:
+                _report_heartbeat("waiting_setup", "Waiting for initial setup wizard completion")
+                for _ in range(3):
+                    if killer.stop_requested:
+                        break
+                    time.sleep(1)
+                continue
+            if router_src != "fritzbox":
+                dmz = bool(raw_settings.get("pfsense_double_nat_dmz", False))
+                detail = (
+                    "Standby (primary router: pfSense behind upstream FRITZ!Box DMZ)"
+                    if dmz
+                    else "Standby (primary router: pfSense)"
+                )
+                _report_heartbeat("standby", detail)
+                for _ in range(3):
+                    if killer.stop_requested:
+                        break
+                    time.sleep(1)
+                continue
+            if not config.fritzbox_password:
+                _report_heartbeat("standby", "FRITZ!Box mode selected, waiting for TR-064 credentials")
+                for _ in range(3):
+                    if killer.stop_requested:
+                        break
+                    time.sleep(1)
+                continue
+
         next_poll_at = time.time() + config.poll_interval_seconds
         try:
             run_poll_once(client, diff_engine, shipper, dry_run=False)
+            _report_heartbeat(
+                "running",
+                f"Polling {config.fritzbox_host}:{config.fritzbox_port} every {config.poll_interval_seconds}s",
+            )
         except Exception as exc:  # noqa: BLE001
             logger.error("FRITZ!Box poll cycle error (will retry next interval): %s", exc)
+            _report_heartbeat("degraded", f"TR-064 poll error: {str(exc)[:180]}")
+
+        last_poll_at = time.time()
         while not killer.stop_requested and time.time() < next_poll_at:
+            if runtime_store is not None and (time.time() - last_poll_at) >= 3.0:
+                last_poll_at = time.time()
+                reloaded, raw_settings = _reload_if_needed()
+                if reloaded or str(raw_settings.get("router_source") or "pfsense") != "fritzbox":
+                    break
+                _report_heartbeat(
+                    "running",
+                    f"Polling {config.fritzbox_host}:{config.fritzbox_port} every {config.poll_interval_seconds}s",
+                )
             time.sleep(1)
 
     logger.info("FRITZ!Box TR-064 collector stopped cleanly.")

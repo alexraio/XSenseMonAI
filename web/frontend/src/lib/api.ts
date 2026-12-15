@@ -1,0 +1,644 @@
+export interface User {
+  id: string
+  username: string
+  email: string
+  role: 'admin' | 'readonly'
+  timezone: string
+  theme: 'dark' | 'light' | 'system'
+  is_active: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface ApiKeyInfo {
+  id: string
+  name: string
+  prefix: string
+  last_used_at: string | null
+  created_at: string
+  api_key?: string
+}
+
+export interface BootstrapStatus {
+  needs_bootstrap: boolean
+  setup_completed: boolean
+  has_legacy_env: boolean
+  https_enabled: boolean
+}
+
+export interface ServiceStatusItem {
+  service: string
+  status: string
+  applied_config_version: number
+  in_sync: boolean
+  detail: string
+  last_heartbeat: string | null
+}
+
+export interface SuggestedRule {
+  rule_type: 'flow' | 'endpoint' | 'fritzbox'
+  rule_id: string
+  summary: string
+  sub_type?: string
+  total_hits: number
+  source?: 'telemetry' | 'ai_report' | string
+  broad_warning?: string
+  already_suppressed?: boolean
+  rule: Record<string, unknown>
+}
+
+export interface RuleSuggestionsBundle {
+  loki_ready: boolean
+  hours: number
+  router_source: string
+  flows: SuggestedRule[]
+  endpoint_rules: SuggestedRule[]
+  fritzbox_rules: SuggestedRule[]
+}
+
+export interface SecurityReport {
+  id: string
+  created_at: string
+  window_start: string | null
+  window_end: string | null
+  router_source: string
+  severity: 'INFO' | 'WARNING' | 'CRITICAL' | string
+  title: string
+  executive_summary: string
+  key_findings: string[]
+  recommended_actions: string[]
+  suspicious_ips: string[]
+  trigger_reasons: string[]
+  suggested_rules?: SuggestedRule[]
+  llm_provider: string
+  model_used: string
+  input_tokens: number
+  output_tokens: number
+  is_read: boolean
+}
+
+export interface KnownFlowRule {
+  id: string
+  enabled: boolean
+  src_ip?: string
+  src_host?: string
+  src_mac?: string
+  src_ports?: string[]
+  dst_ip?: string
+  dst_host?: string
+  dst_mac?: string
+  ports: string[]
+  proto?: string
+  sub_types?: string[]
+  description: string
+  created_at?: string
+  source?: 'file' | 'inline'
+  editable?: boolean
+}
+
+export interface KnownEndpointRule {
+  id: string
+  enabled: boolean
+  host: string
+  category: string
+  sub_type: string
+  process_name: string
+  binary_path: string
+  persistence_path: string
+  user: string
+  description: string
+  created_at?: string
+}
+
+export interface KnownFritzBoxRule {
+  id: string
+  enabled: boolean
+  category: string
+  sub_type: string
+  mac: string
+  hostname: string
+  ip: string
+  dst_ip: string
+  port: string
+  proto: string
+  mapping_description: string
+  raw_log_pattern: string
+  time_window_utc: string
+  description: string
+  created_at?: string
+}
+
+export interface GlobalWhitelists {
+  whitelist_internal_ips: string
+  whitelist_external_ips: string
+  whitelist_outbound_ports: string
+  whitelist_flows: string
+}
+
+export interface RulesBundle {
+  flows: KnownFlowRule[]
+  endpoint_rules: KnownEndpointRule[]
+  fritzbox_rules: KnownFritzBoxRule[]
+  whitelists: GlobalWhitelists
+  counts: {
+    flows: number
+    endpoint_rules: number
+    fritzbox_rules: number
+  }
+}
+
+export interface DiscoveredDevice {
+  ip: string
+  hostname: string
+  mac: string
+  interface: string
+  source: string
+  has_agent: boolean
+  agent_os: string
+  agent_status: string
+  vendor?: string
+  last_seen: string
+}
+
+export interface EndpointAgent {
+  host: string
+  host_os: string
+  host_ips: string[]
+  host_macs: string[]
+  privacy_profile: string
+  last_seen: string
+  last_heartbeat: string
+  event_count: number
+  category_counts: Record<string, number>
+  status: 'online' | 'stale' | 'offline' | string
+}
+
+export interface EnrollmentInfo {
+  ingest_url: string
+  suggested_host: string
+  endpoint_audit_enabled: boolean
+  allow_unauthenticated: boolean
+  token_configured: boolean
+  token_masked: string
+  is_admin: boolean
+}
+
+export interface ExplorerEvent {
+  id: string
+  timestamp: string
+  source: string
+  tier_or_category: string
+  sub_type: string
+  severity: string
+  action: string
+  src_ip: string
+  src_host: string
+  src_mac: string
+  dst_ip: string
+  dst_host: string
+  src_port: string
+  dst_port: string
+  proto: string
+  interface: string
+  host: string
+  host_os: string
+  process_name: string
+  binary_path: string
+  persistence_path: string
+  user: string
+  hit_count: number
+  summary: string
+  raw_log: string
+  fields: Record<string, unknown>
+}
+
+export interface DashboardOverview {
+  setup_completed: boolean
+  router_source: 'pfsense' | 'fritzbox'
+  pfsense_double_nat_dmz: boolean
+  monitoring_mode: string
+  llm_provider: string
+  llm_model: string
+  telegram_enabled: boolean
+  config_version: number
+  services: ServiceStatusItem[]
+  loki_ready: boolean
+  kpis: {
+    total_events: number
+    tier1_events: number
+    tier2_events: number
+    tier3_blocks: number
+    fritzbox_events: number
+    endpoint_events: number
+    last_event_at: string | null
+  }
+  hourly_series: Array<{
+    bucket: string
+    timestamp: string
+    tier1: number
+    tier2: number
+    tier3: number
+    fritzbox: number
+    endpoint: number
+  }>
+  unread_reports: number
+  recent_reports: SecurityReport[]
+}
+
+export interface ManualTrigger {
+  id: string
+  requested_by: string
+  requested_at: string
+  status: 'pending' | 'running' | 'completed' | 'failed'
+  started_at: string | null
+  completed_at: string | null
+  detail: string
+}
+
+export interface PfSenseDiscoveredInterface {
+  interface: string
+  event_count: number
+  distinct_hosts?: number
+  directions: string[]
+  actions: string[]
+  sample_src_ips: string[]
+  sample_dst_ips: string[]
+  suggested_role: string
+  suggested_cidr: string
+  cidr_confidence?: 'dhcp' | 'high' | 'low' | 'none' | string
+  already_configured?: boolean
+  double_nat_suspected: boolean
+}
+
+export interface PfSenseDiscoveryResult {
+  loki_ready: boolean
+  events_seen: number
+  gateway_ips: string[]
+  docker_nat_host_ignored?: string
+  wan_ip_candidates?: string[]
+  interfaces: PfSenseDiscoveredInterface[]
+  unconfigured_count?: number
+  suggested_wan_interfaces: string[]
+  suggested_interface_context: string
+  double_nat_detected: boolean
+  dmz_subnet_guess: string
+  upstream_fritzbox?: {
+    reachable: boolean
+    host: string
+    message?: string
+  } | null
+}
+
+export interface LocalLlmEndpoint {
+  provider: string
+  label: string
+  base_url: string
+  reachable: boolean
+  models: string[]
+  error: string
+}
+
+export interface TlsCertificateInfo {
+  exists: boolean
+  subject?: string
+  issuer?: string
+  not_before?: string
+  not_after?: string
+  fingerprint_sha256?: string
+  sans?: string[]
+  is_self_signed?: boolean
+  error?: string
+}
+
+export class ApiError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers)
+  if (init.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
+  const resp = await fetch(url, {
+    ...init,
+    headers,
+    credentials: 'include',
+  })
+  const text = await resp.text()
+  let data: Record<string, unknown> = {}
+  if (text) {
+    try {
+      data = JSON.parse(text) as Record<string, unknown>
+    } catch {
+      data = {}
+    }
+  }
+  if (!resp.ok) {
+    const detail = typeof data.detail === 'string' ? data.detail : resp.statusText || 'Request failed'
+    throw new ApiError(resp.status, detail)
+  }
+  return data as T
+}
+
+export const api = {
+  getBootstrapStatus: () => request<BootstrapStatus>('/api/bootstrap/status'),
+  bootstrapAdmin: (body: {
+    username: string
+    password: string
+    email: string
+    timezone: string
+    theme: 'dark' | 'light' | 'system'
+  }) => request<{ user: User }>('/api/auth/bootstrap', { method: 'POST', body: JSON.stringify(body) }),
+  login: (body: { username: string; password: string }) =>
+    request<{ user: User }>('/api/auth/login', { method: 'POST', body: JSON.stringify(body) }),
+  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  getMe: () => request<{ user: User }>('/api/auth/me'),
+  patchMe: (body: Partial<Pick<User, 'email' | 'timezone' | 'theme'>>) =>
+    request<{ user: User }>('/api/auth/me', { method: 'PATCH', body: JSON.stringify(body) }),
+  changePassword: (body: { current_password: string; new_password: string }) =>
+    request<{ ok: boolean }>('/api/auth/me/password', { method: 'POST', body: JSON.stringify(body) }),
+  listApiKeys: () => request<{ api_keys: ApiKeyInfo[] }>('/api/auth/api-keys'),
+  createApiKey: (name: string) =>
+    request<{ api_key: ApiKeyInfo }>('/api/auth/api-keys', { method: 'POST', body: JSON.stringify({ name }) }),
+  revokeApiKey: (id: string) => request<{ ok: boolean }>(`/api/auth/api-keys/${id}`, { method: 'DELETE' }),
+
+  listUsers: () => request<{ users: User[] }>('/api/users'),
+  createUser: (body: {
+    username: string
+    password: string
+    email: string
+    role: 'admin' | 'readonly'
+    timezone: string
+    theme: 'dark' | 'light' | 'system'
+  }) => request<{ user: User }>('/api/users', { method: 'POST', body: JSON.stringify(body) }),
+  updateUser: (
+    id: string,
+    body: Partial<Pick<User, 'email' | 'role' | 'is_active' | 'timezone' | 'theme'>>,
+  ) => request<{ user: User }>(`/api/users/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteUser: (id: string) => request<{ ok: boolean }>(`/api/users/${id}`, { method: 'DELETE' }),
+
+  getSettings: () =>
+    request<{ config_version: number; settings: Record<string, unknown> }>('/api/settings'),
+  updateSettings: (settings: Record<string, unknown>) =>
+    request<{ config_version: number; vector_reloaded: boolean; settings: Record<string, unknown> }>(
+      '/api/settings',
+      { method: 'PUT', body: JSON.stringify({ settings }) },
+    ),
+  completeWizard: (settings: Record<string, unknown>) =>
+    request<{ ok: boolean; config_version: number; vector_reloaded: boolean; settings: Record<string, unknown> }>(
+      '/api/wizard/complete',
+      { method: 'POST', body: JSON.stringify({ settings }) },
+    ),
+
+  getSystemStatus: () =>
+    request<{
+      config_version: number
+      setup_completed: boolean
+      router_source: string
+      pfsense_double_nat_dmz: boolean
+      loki_ready: boolean
+      services: ServiceStatusItem[]
+      tls: TlsCertificateInfo
+    }>('/api/system/status'),
+  regenerateTls: () =>
+    request<{ ok: boolean; message: string; tls: TlsCertificateInfo }>('/api/system/tls/regenerate', {
+      method: 'POST',
+    }),
+  exportBackup: () => request<Record<string, unknown>>('/api/system/backup/export'),
+
+  getLegacyEnvPreview: () =>
+    request<{ available: boolean; source: string; preview: Record<string, unknown> }>(
+      '/api/discovery/legacy-env',
+    ),
+  importLegacyEnv: () =>
+    request<{ imported: boolean; imported_keys: string[]; settings: Record<string, unknown> }>(
+      '/api/discovery/import-env',
+      { method: 'POST' },
+    ),
+  probeLocalLlm: (custom_url = '') =>
+    request<{ endpoints: LocalLlmEndpoint[] }>('/api/discovery/llm/local', {
+      method: 'POST',
+      body: JSON.stringify({ custom_url }),
+    }),
+  testLlm: (body: {
+    provider: string
+    base_url: string
+    api_key: string
+    model: string
+    max_tokens?: number
+  }) =>
+    request<{ ok: boolean; message: string; models: string[]; warning: string }>(
+      '/api/discovery/llm/test',
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  verifyTelegram: (bot_token: string) =>
+    request<{ ok: boolean; bot_username?: string; message: string }>('/api/discovery/telegram/verify', {
+      method: 'POST',
+      body: JSON.stringify({ bot_token }),
+    }),
+  discoverTelegramChatId: (bot_token: string) =>
+    request<{ ok: boolean; chat_id: string; chat_label?: string; message: string }>(
+      '/api/discovery/telegram/chat-id',
+      { method: 'POST', body: JSON.stringify({ bot_token }) },
+    ),
+  testTelegram: (bot_token: string, chat_id: string) =>
+    request<{ ok: boolean; message: string }>('/api/discovery/telegram/test', {
+      method: 'POST',
+      body: JSON.stringify({ bot_token, chat_id }),
+    }),
+  discoverPfSenseSyslog: (body: {
+    lookback_minutes?: number
+    check_upstream_fritzbox?: boolean
+    upstream_fritzbox_host?: string
+  }) =>
+    request<PfSenseDiscoveryResult>('/api/discovery/pfsense/syslog', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getDiscoveredPfSenseInterfaces: (hours = 24) =>
+    request<PfSenseDiscoveryResult>(`/api/discovery/pfsense/interfaces?hours=${hours}`),
+  probeFritzBox: (body: {
+    host: string
+    port: number
+    use_tls: boolean
+    username: string
+    password: string
+  }) =>
+    request<{
+      ok: boolean
+      reachable: boolean
+      authenticated: boolean
+      router_model?: string
+      firmware_version?: string
+      upstream_mbps?: number
+      downstream_mbps?: number
+      host_count?: number
+      message: string
+    }>('/api/discovery/fritzbox/probe', { method: 'POST', body: JSON.stringify(body) }),
+  runSmokeTest: (router_source: string) =>
+    request<{ ok: boolean; message: string }>('/api/discovery/smoke-test', {
+      method: 'POST',
+      body: JSON.stringify({ router_source }),
+    }),
+
+  getDashboardOverview: (hours = 24) =>
+    request<DashboardOverview>(`/api/dashboard/overview?hours=${hours}`),
+  triggerAnalysis: () =>
+    request<{ trigger: ManualTrigger }>('/api/dashboard/run-analysis', { method: 'POST' }),
+  getTriggerStatus: (id: string) =>
+    request<{ trigger: ManualTrigger }>(`/api/dashboard/triggers/${id}`),
+
+  listReports: (params: { severity?: string; unread_only?: boolean; limit?: number } = {}) => {
+    const q = new URLSearchParams()
+    if (params.severity) q.set('severity', params.severity)
+    if (params.unread_only) q.set('unread_only', 'true')
+    if (params.limit) q.set('limit', String(params.limit))
+    return request<{ reports: SecurityReport[]; unread_count: number; total_count: number }>(
+      `/api/reports?${q.toString()}`,
+    )
+  },
+  setReportRead: (id: string, is_read: boolean) =>
+    request<{ ok: boolean; unread_count: number }>(`/api/reports/${id}/read`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_read }),
+    }),
+  markAllReportsRead: () =>
+    request<{ marked_count: number; unread_count: number }>('/api/reports/mark-all-read', {
+      method: 'POST',
+    }),
+  suppressReportRule: (
+    reportId: string,
+    body: { rule_type: 'flow' | 'endpoint' | 'fritzbox'; rule: Record<string, unknown> },
+  ) =>
+    request<{ ok: boolean; rule_type: string; rule: Record<string, unknown> }>(
+      `/api/reports/${reportId}/suppress`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+
+  getRules: () => request<RulesBundle>('/api/rules'),
+  getRuleSuggestions: (hours = 24, maxPerType = 10) =>
+    request<RuleSuggestionsBundle>(
+      `/api/rules/suggestions?hours=${hours}&max_per_type=${maxPerType}`,
+    ),
+  createFlowRule: (body: Record<string, unknown>) =>
+    request<{ rule: KnownFlowRule }>('/api/rules/flows', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateFlowRule: (id: string, body: Record<string, unknown>) =>
+    request<{ rule: KnownFlowRule }>(`/api/rules/flows/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  toggleFlowRule: (id: string, enabled: boolean) =>
+    request<{ rule: KnownFlowRule }>(`/api/rules/flows/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled }),
+    }),
+  deleteFlowRule: (id: string) =>
+    request<{ ok: boolean }>(`/api/rules/flows/${id}`, { method: 'DELETE' }),
+
+  createEndpointRule: (body: Record<string, unknown>) =>
+    request<{ rule: KnownEndpointRule }>('/api/rules/endpoint', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateEndpointRule: (id: string, body: Record<string, unknown>) =>
+    request<{ rule: KnownEndpointRule }>(`/api/rules/endpoint/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  toggleEndpointRule: (id: string, enabled: boolean) =>
+    request<{ rule: KnownEndpointRule }>(`/api/rules/endpoint/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled }),
+    }),
+  deleteEndpointRule: (id: string) =>
+    request<{ ok: boolean }>(`/api/rules/endpoint/${id}`, { method: 'DELETE' }),
+
+  createFritzBoxRule: (body: Record<string, unknown>) =>
+    request<{ rule: KnownFritzBoxRule }>('/api/rules/fritzbox', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateFritzBoxRule: (id: string, body: Record<string, unknown>) =>
+    request<{ rule: KnownFritzBoxRule }>(`/api/rules/fritzbox/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  toggleFritzBoxRule: (id: string, enabled: boolean) =>
+    request<{ rule: KnownFritzBoxRule }>(`/api/rules/fritzbox/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled }),
+    }),
+  deleteFritzBoxRule: (id: string) =>
+    request<{ ok: boolean }>(`/api/rules/fritzbox/${id}`, { method: 'DELETE' }),
+
+  updateWhitelists: (body: Partial<GlobalWhitelists>) =>
+    request<{
+      ok: boolean
+      config_version: number
+      vector_reloaded: boolean
+      whitelists: GlobalWhitelists
+    }>('/api/rules/whitelists', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  getDevices: (hours = 168) =>
+    request<{
+      loki_ready: boolean
+      hours: number
+      lease_file_present: boolean
+      total: number
+      devices: DiscoveredDevice[]
+    }>(`/api/network/devices?hours=${hours}`),
+  getAgents: (hours = 168) =>
+    request<{
+      loki_ready: boolean
+      hours: number
+      summary: { total: number; online: number; stale: number; offline: number }
+      agents: EndpointAgent[]
+    }>(`/api/network/agents?hours=${hours}`),
+  getEnrollment: () => request<EnrollmentInfo>('/api/network/enrollment'),
+  revealEnrollmentToken: () =>
+    request<{ token: string; token_configured: boolean }>('/api/network/enrollment/reveal', {
+      method: 'POST',
+    }),
+  rotateEnrollmentToken: () =>
+    request<{
+      ok: boolean
+      token: string
+      token_masked: string
+      config_version: number
+      vector_reloaded: boolean
+    }>('/api/network/enrollment/rotate', {
+      method: 'POST',
+    }),
+  queryEvents: (params: {
+    source?: string
+    tier?: string
+    search?: string
+    minutes?: number
+    limit?: number
+  }) => {
+    const q = new URLSearchParams()
+    if (params.source) q.set('source', params.source)
+    if (params.tier) q.set('tier', params.tier)
+    if (params.search) q.set('search', params.search)
+    if (params.minutes) q.set('minutes', String(params.minutes))
+    if (params.limit) q.set('limit', String(params.limit))
+    return request<{
+      loki_ready: boolean
+      source: string
+      tier: string
+      minutes: number
+      total: number
+      events: ExplorerEvent[]
+    }>(`/api/network/events?${q.toString()}`)
+  },
+}

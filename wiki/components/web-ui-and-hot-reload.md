@@ -1,0 +1,58 @@
+---
+type: Component
+title: XSenseMon Web UI & Zero-Docker-Socket Hot-Reload Control Plane
+description: Dedicated FastAPI + React/TypeScript Web UI providing first-run Admin bootstrap, guided auto-discovery wizard (including pfSense + upstream FRITZ!Box Double-NAT DMZ), encrypted SQLite runtime configuration, and automatic hot-reload across Vector, Analyzer, and FRITZ!Box Collector.
+resource: web/backend/app.py
+tags:
+  - web-ui
+  - fastapi
+  - react
+  - hot-reload
+  - sqlite
+  - autodiscovery
+timestamp: 2026-12-15T15:30:00Z
+---
+
+# XSenseMon Web UI & Zero-Docker-Socket Hot-Reload Control Plane
+
+The **XSenseMon** Web UI (`web/`) provides a clean, utilitarian control plane inspired by Xormon and TrueNAS so non-expert users can deploy, bootstrap, configure, and monitor the stack from a browser with zero manual `.env` editing or container restarts.
+
+## Architecture & Hot-Reload Flow
+
+1. **Shared Encrypted SQLite Runtime Store ([`shared/runtime_store/`](../../shared/runtime_store/db.py))**:
+   - Stored in `/app/data/xsensemon.db` (SQLite WAL mode) with deterministic non-root UID/GID `10001:10001` shared across `web`, `analyzer`, and `fritzbox-collector`.
+   - Secrets (`ANTHROPIC_API_KEY`, `LLM_API_KEY`, `TELEGRAM_BOT_TOKEN`, `FRITZBOX_PASSWORD`, `ENDPOINT_INGEST_TOKEN`, `FRITZBOX_INGEST_TOKEN`) are encrypted at rest using Fernet (`SecretBox` with `0600` `/app/data/.secret.key`) and masked in all API responses.
+   - Every configuration change atomically increments `config_version` and records an audit entry.
+
+2. **Vector Live Pipeline Reload ([`vector_renderer.py`](../../shared/runtime_store/vector_renderer.py))**:
+   - `config/vector/vector.yaml` remains untouched as the canonical template.
+   - Whenever Vector-facing settings change (`PFSENSE_WAN_INTERFACES`, `WHITELIST_OUTBOUND_PORTS`, or ingest tokens), `web` atomically renders `/app/runtime/vector.yaml` via `.vector.yaml.tmp` + `fsync` + `os.replace`.
+   - `vector` runs with `--watch-config --config-dir /etc/vector/runtime`, picking up changes via `SIGHUP` in under 1 second without Docker socket access.
+
+3. **Service Hot-Reload & Standby States**:
+   - [`analyzer/src/main.py`](../../analyzer/src/main.py) and [`fritzbox-collector/fritzbox_collector/main.py`](../../fritzbox-collector/fritzbox_collector/main.py) poll `config_version` every 2–3 seconds, hot-reload `AppConfig` / `CollectorConfig`, report live heartbeats + `applied_config_version`, and enter `waiting_setup` or `standby` cleanly when idle.
+   - `analyzer` also polls `manual_triggers` so administrators can run an immediate analysis cycle from the Dashboard.
+
+4. **Web Server & Dual HTTP/HTTPS Listeners ([`web/backend/server.py`](../../web/backend/server.py))**:
+   - Serves FastAPI REST APIs and the compiled Vite + React + TypeScript + Tailwind SPA (`web/frontend/dist/`) on **HTTP `8080`** and optional **HTTPS `8443`** using a persisted self-signed X.509 certificate ([`tls.py`](../../web/backend/tls.py)).
+   - Authentication uses `scrypt` password hashes, `HttpOnly` `SameSite=Lax` session cookies (with dynamic `Secure` flag on HTTPS), `admin`/`readonly` RBAC, personal Bearer API keys (`xsm_...`), Origin/Referer CSRF protection, and per-IP login rate limiting.
+
+## Guided Setup Wizard & Double-NAT DMZ Handling
+
+- **1-Click `.env` Migration**: Detects existing `.env` variables passed via Compose (`required: false`) and offers 1-click import without exposing plaintext secrets.
+- **Router & Double-NAT DMZ Discovery ([`discovery_service.py`](../../web/backend/discovery_service.py), [`loki_reader.py`](../../web/backend/loki_reader.py))**:
+  - Passive Loki `{app="pfsense"}` inspection discovers gateway IPs, interfaces, and RFC1918 WAN traffic patterns, while probing an optional upstream FRITZ!Box (`192.168.178.1`).
+  - When pfSense sits behind an upstream FRITZ!Box in DMZ (`pfsense_double_nat_dmz=true`), `router_source` stays `pfsense`, `<wan_iface>:WAN:<dmz_subnet>` context is preserved, and `fritzbox-collector` remains in **Standby**.
+- **LLM & Telegram Auto-Discovery**: Probes local Ollama (`11434`) and LM Studio (`1234`), validates cloud/local LLM connections, and optionally verifies Telegram bots + `/getUpdates` `chat_id` (supporting **Web UI-only** operation when Telegram is disabled).
+
+## Milestone 2 Operations (Rules, Reports Suppress, Network & Event Explorer)
+
+- **Suppression Rules CRUD & Rule Advisor ([`rules.py`](../../web/backend/routers/rules.py), `RulesPage.tsx`, `RuleEditorModal.tsx`)**:
+  - `web/Dockerfile` copies `analyzer/src/` so `KnownFlowsStore`, `KnownEndpointRulesStore`, and `KnownFritzBoxRulesStore` remain single-source-of-truth across API and analyzer (`config/known_*.json`).
+  - Supports toggling enabled state, creating/editing (`PUT /api/rules/{kind}/{rule_id}` replacing stale selector-hashed IDs atomically)/deleting rules with catch-all wildcard rejection (`HTTP 400`), viewing read-only inline `WHITELIST_FLOWS` entries, and updating Global Whitelists (`PUT /api/rules/whitelists` with Vector reload for outbound ports).
+  - **Rule Advisor (`GET /api/rules/suggestions?hours=24|168`)**: Aggregates unsuppressed candidates across Known Flows, Endpoint Rules, and FRITZ!Box Rules from recent Loki telemetry + AI reports, surfacing broad-wildcard warnings and opening the **Review & Edit** modal (`RuleEditorModal`) so no rule is saved blindly.
+- **Review & Suppress from Reports ([`reports.py`](../../web/backend/routers/reports.py), `ReportsPage.tsx`)**:
+  - `ai_reports.suggested_rules_json` (migrated idempotently in `RuntimeStore._init_schema()`) stores deterministic suggestions built by [`analyzer/src/main.py`](../../analyzer/src/main.py). Admins review and adjust fields in `RuleEditorModal` (including draft/disabled mode) before persisting via `POST /api/reports/{id}/suppress`.
+- **Network Inventory, Endpoint Enrollment & Event Explorer ([`network.py`](../../web/backend/routers/network.py), `NetworkPage.tsx`)**:
+  - Reads `analyzer_state:/app/analyzer_state:ro` (`dhcp_leases.json`) combined with bounded Loki queries, fast parallel TTL-cached Reverse DNS (`PTR`) fallback (`0.5s` deadline), MAC OUI vendor enrichment, and `pfsense_interface_context` subnet mapping for LAN device discovery.
+  - Exposes connected `pfsensemon-agent` health (`online`/`stale`/`offline`), admin-only token reveal/rotation + per-OS installer snippets, and allowlisted LogQL Event Explorer search (with clean DHCP/auth formatting and Review & Suppress rule creation).

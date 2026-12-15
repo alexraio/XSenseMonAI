@@ -63,7 +63,10 @@ class TelegramNotifier:
 
     @property
     def is_configured(self) -> bool:
-        return bool(self.config.telegram_bot_token and self.config.telegram_chat_id)
+        return (
+            self.config.telegram_enabled
+            and bool(self.config.telegram_bot_token and self.config.telegram_chat_id)
+        )
 
     def _resolve_chat_id(self, client: httpx.Client) -> str:
         """Return a valid numeric chat_id, auto-discovering via getUpdates if a bot username was provided."""
@@ -343,6 +346,9 @@ class TelegramNotifier:
         evaluation: FilterEvaluationResult,
     ) -> bool:
         """Format and deliver an AI-generated security report via Telegram."""
+        if not self.config.telegram_enabled:
+            logger.info("Telegram notifications disabled (Web UI-only mode); report stored in Loki/SQLite.")
+            return False
         if not self.is_configured:
             logger.warning("Telegram credentials not configured; skipping notification.")
             return False
@@ -473,6 +479,9 @@ class TelegramNotifier:
 
     def send_onboarding_graduation_notice(self, duration_hours: int) -> bool:
         """Send a one-time Telegram notification when the onboarding window completes."""
+        if not self.config.telegram_enabled:
+            logger.info("Telegram notifications disabled (Web UI-only mode); skipping graduation notice.")
+            return False
         if not self.is_configured:
             logger.warning("Telegram credentials not configured; skipping graduation notice.")
             return False

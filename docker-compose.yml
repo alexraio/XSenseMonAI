@@ -1,7 +1,7 @@
 services:
   loki:
     image: grafana/loki:3.0.0
-    container_name: pfsensemon-loki
+    container_name: xsensemon-loki
     restart: unless-stopped
     logging:
       driver: "json-file"
@@ -15,16 +15,22 @@ services:
       - loki_data:/loki
     command: -config.file=/etc/loki/local-config.yaml
     networks:
-      - pfsensemon_net
+      - xsensemon_net
     healthcheck:
-      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:3100/ready || exit 1"]
+      test:
+        [
+          "CMD-SHELL",
+          "wget --no-verbose --tries=1 --spider http://localhost:3100/ready || exit 1",
+        ]
       interval: 15s
       timeout: 5s
       retries: 5
 
-  vector:
-    image: timberio/vector:0.39.0-alpine
-    container_name: pfsensemon-vector
+  web:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    container_name: xsensemon-web
     restart: unless-stopped
     logging:
       driver: "json-file"
@@ -33,6 +39,60 @@ services:
         max-file: "3"
     depends_on:
       loki:
+        condition: service_healthy
+    ports:
+      - "${WEB_HTTP_PORT:-8080}:8080"
+      - "${WEB_HTTPS_PORT:-8443}:8443"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - LOKI_INTERNAL_URL=http://loki:3100
+      - RUNTIME_DB_PATH=/app/data/xsensemon.db
+      - WEB_CERT_DIR=/app/data/certs
+      - VECTOR_TEMPLATE_PATH=/app/config/vector/vector.yaml
+      - VECTOR_RUNTIME_PATH=/app/runtime/vector.yaml
+      - STATIC_DIR=/app/static
+      - WEB_HTTP_PORT=8080
+      - WEB_HTTPS_PORT=8443
+      - ANALYZER_STATE_DIR=/app/analyzer_state
+      - KNOWN_FLOWS_PATH=/app/config/known_flows.json
+      - KNOWN_ENDPOINT_RULES_PATH=/app/config/known_endpoint_rules.json
+      - KNOWN_FRITZBOX_RULES_PATH=/app/config/known_fritzbox_rules.json
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - app_data:/app/data
+      - runtime_config:/app/runtime
+      - analyzer_state:/app/analyzer_state:ro
+      - ./config:/app/config
+    networks:
+      - xsensemon_net
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=3).read()",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  vector:
+    image: timberio/vector:0.39.0-alpine
+    container_name: xsensemon-vector
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    depends_on:
+      loki:
+        condition: service_healthy
+      web:
         condition: service_healthy
     ports:
       - "${VECTOR_SYSLOG_PORT:-5140}:5140/udp"
@@ -46,17 +106,17 @@ services:
       - FRITZBOX_INGEST_TOKEN=${FRITZBOX_INGEST_TOKEN:-}
       - FRITZBOX_ALLOW_UNAUTHENTICATED=${FRITZBOX_ALLOW_UNAUTHENTICATED:-false}
     volumes:
-      - ./config/vector/vector.yaml:/etc/vector/vector.yaml:ro
+      - runtime_config:/etc/vector/runtime:ro
       - vector_data:/var/lib/vector
-    command: ["--config", "/etc/vector/vector.yaml"]
+    command: ["--watch-config", "--config-dir", "/etc/vector/runtime"]
     networks:
-      - pfsensemon_net
+      - xsensemon_net
 
   analyzer:
     build:
-      context: ./analyzer
-      dockerfile: Dockerfile
-    container_name: pfsensemon-analyzer
+      context: .
+      dockerfile: analyzer/Dockerfile
+    container_name: xsensemon-analyzer
     restart: unless-stopped
     logging:
       driver: "json-file"
@@ -66,10 +126,14 @@ services:
     depends_on:
       loki:
         condition: service_healthy
+      web:
+        condition: service_healthy
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       - LOKI_INTERNAL_URL=http://loki:3100
+      - RUNTIME_DB_PATH=/app/data/xsensemon.db
       # Persist dedup cache + scheduler cursor on the named volume (survives container recreation)
       - STATE_FILE_PATH=/app/state/dedup_cache.json
       - KNOWN_FLOWS_PATH=/app/config/known_flows.json
@@ -78,19 +142,20 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
+      - app_data:/app/data
       - analyzer_state:/app/state
       - ./config:/app/config
       - ./analyzer/src:/app/src:ro
+      - ./shared/runtime_store:/app/shared/runtime_store:ro
       - ./scripts:/app/scripts:ro
     networks:
-      - pfsensemon_net
+      - xsensemon_net
 
   fritzbox-collector:
-    profiles: ["fritzbox"]
     build:
-      context: ./fritzbox-collector
-      dockerfile: Dockerfile
-    container_name: pfsensemon-fritzbox-collector
+      context: .
+      dockerfile: fritzbox-collector/Dockerfile
+    container_name: xsensemon-fritzbox-collector
     restart: unless-stopped
     logging:
       driver: "json-file"
@@ -100,22 +165,30 @@ services:
     depends_on:
       vector:
         condition: service_started
+      web:
+        condition: service_healthy
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
+      - RUNTIME_DB_PATH=/app/data/xsensemon.db
       - VECTOR_FRITZBOX_URL=http://vector:5143/v1/fritzbox
       - FRITZBOX_STATE_FILE=/app/state/fritzbox_collector_state.json
     volumes:
+      - app_data:/app/data
       - fritzbox_state:/app/state
+      - ./shared/runtime_store:/app/shared/runtime_store:ro
     networks:
-      - pfsensemon_net
+      - xsensemon_net
 
 volumes:
   loki_data:
   vector_data:
   analyzer_state:
   fritzbox_state:
+  app_data:
+  runtime_config:
 
 networks:
-  pfsensemon_net:
+  xsensemon_net:
     driver: bridge

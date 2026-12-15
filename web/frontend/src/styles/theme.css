@@ -1,0 +1,164 @@
+@import "@fontsource/ibm-plex-sans/400.css";
+@import "@fontsource/ibm-plex-sans/500.css";
+@import "@fontsource/ibm-plex-sans/600.css";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/500.css";
+@import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+
+  --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --bg-canvas: #f3f5f7;
+  --bg-topbar: #ffffff;
+  --bg-sidebar: #f8f9fb;
+  --bg-surface: #ffffff;
+  --bg-surface-alt: #f4f6f8;
+  --bg-surface-hover: #eef2f6;
+  --bg-input: #ffffff;
+  --border-subtle: #dce1e7;
+  --border-strong: #c3cbd5;
+  --text-primary: #181c20;
+  --text-secondary: #535c67;
+  --text-muted: #7b8593;
+  --accent: #1d76b8;
+  --accent-hover: #17649d;
+  --accent-soft: rgba(29, 118, 184, 0.11);
+  --accent-contrast: #ffffff;
+
+  --status-ok: #229a5b;
+  --status-ok-soft: rgba(34, 154, 91, 0.12);
+  --status-warn: #c77d13;
+  --status-warn-soft: rgba(199, 125, 19, 0.12);
+  --status-crit: #cf3b46;
+  --status-crit-soft: rgba(207, 59, 70, 0.12);
+  --status-info: #1d76b8;
+  --status-info-soft: rgba(29, 118, 184, 0.12);
+
+  --chart-grid: #e3e8ee;
+  --chart-axis: #6b7480;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-canvas: #17191a;
+  --bg-topbar: #202325;
+  --bg-sidebar: #1f2224;
+  --bg-surface: #25282b;
+  --bg-surface-alt: #2b2e32;
+  --bg-surface-hover: #303439;
+  --bg-input: #1d2022;
+  --border-subtle: #34383d;
+  --border-strong: #464b52;
+  --text-primary: #e6e8eb;
+  --text-secondary: #989fa8;
+  --text-muted: #6f7680;
+  --accent: #3b99d4;
+  --accent-hover: #4ea9e3;
+  --accent-soft: rgba(59, 153, 212, 0.15);
+  --accent-contrast: #ffffff;
+
+  --status-ok: #38b874;
+  --status-ok-soft: rgba(56, 184, 116, 0.14);
+  --status-warn: #e09a2b;
+  --status-warn-soft: rgba(224, 154, 43, 0.15);
+  --status-crit: #e25560;
+  --status-crit-soft: rgba(226, 85, 96, 0.15);
+  --status-info: #4ea9e3;
+  --status-info-soft: rgba(78, 169, 227, 0.15);
+
+  --chart-grid: #303439;
+  --chart-axis: #8e96a0;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  accent-color: var(--accent);
+}
+
+code,
+pre,
+.font-mono,
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+code,
+pre,
+.font-mono {
+  font-family: var(--font-mono);
+}
+
+/* Scrollbar styling aligned with color-scheme */
+:root {
+  scrollbar-color: var(--border-strong) var(--bg-canvas);
+}
+
+/* Native and modal scroll containment */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Semantic table container */
+.table-scroll-region {
+  overflow: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+}
+.table-scroll-region table {
+  border-collapse: separate;
+  border-spacing: 0;
+  width: 100%;
+}
+.table-scroll-region thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+}
+
+/* Native <details> disclosure styling */
+.xsm-details > summary {
+  list-style: none;
+  cursor: pointer;
+}
+.xsm-details > summary::-webkit-details-marker {
+  display: none;
+}
+.xsm-details::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+.xsm-details:not([open])::details-content {
+  block-size: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .xsm-details::details-content {
+    transition: block-size 0.2s ease-in-out, content-visibility 0.2s allow-discrete;
+  }
+}

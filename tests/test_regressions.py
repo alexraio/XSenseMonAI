@@ -308,8 +308,8 @@ def test_regression_vector_yaml_has_no_fallible_vrl_antipatterns() -> None:
 
     compose_yaml = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     assert "igc0" in compose_yaml
-    assert compose_yaml.count('max-size: "10m"') == 4
-    assert compose_yaml.count('max-file: "3"') == 4
+    assert compose_yaml.count('max-size: "10m"') == 5
+    assert compose_yaml.count('max-file: "3"') == 5
     assert "fritzbox_http:" in vector_yaml
     assert 'get_env_var("FRITZBOX_INGEST_TOKEN")' in vector_yaml
 

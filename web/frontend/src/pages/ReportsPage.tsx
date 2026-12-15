@@ -1,0 +1,406 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { CheckCheck, CheckCircle2, ShieldAlert, ShieldPlus } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { AppShell } from '@/components/layout/AppShell'
+import { RuleEditorModal } from '@/components/rules/RuleEditorModal'
+import {
+  Badge,
+  Button,
+  Card,
+  DataTableWrapper,
+  Select,
+  useToast,
+} from '@/components/ui/Primitives'
+import { api, type SecurityReport, type SuggestedRule } from '@/lib/api'
+import { useAuth } from '@/lib/auth'
+
+function severityTone(severity: string): 'crit' | 'warn' | 'info' {
+  const s = severity.toUpperCase()
+  if (s === 'CRITICAL') return 'crit'
+  if (s === 'WARNING') return 'warn'
+  return 'info'
+}
+
+export function ReportsPage() {
+  const { user } = useAuth()
+  const isAdmin = user?.role === 'admin'
+  const [searchParams] = useSearchParams()
+  const { pushToast } = useToast()
+  const queryClient = useQueryClient()
+
+  const [severityFilter, setSeverityFilter] = useState('')
+  const [unreadOnly, setUnreadOnly] = useState(searchParams.get('unread') === 'true')
+  const [selected, setSelected] = useState<SecurityReport | null>(null)
+  const [reviewSuggestion, setReviewSuggestion] = useState<SuggestedRule | null>(null)
+
+  const { data, isLoading } = useQuery({
+    queryKey: ['reports-list', severityFilter, unreadOnly],
+    queryFn: () =>
+      api.listReports({
+        severity: severityFilter || undefined,
+        unread_only: unreadOnly,
+        limit: 100,
+      }),
+    refetchInterval: 20000,
+  })
+
+  useEffect(() => {
+    const requestedId = searchParams.get('id')
+    if (requestedId && data?.reports) {
+      const found = data.reports.find((r) => r.id === requestedId)
+      if (found) setSelected(found)
+    } else if (!selected && data?.reports && data.reports.length > 0) {
+      setSelected(data.reports[0])
+    }
+  }, [data, searchParams, selected])
+
+  const markRead = useMutation({
+    mutationFn: ({ id, is_read }: { id: string; is_read: boolean }) =>
+      api.setReportRead(id, is_read),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['reports-list'] })
+      void queryClient.invalidateQueries({ queryKey: ['reports-unread-badge'] })
+      void queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] })
+    },
+  })
+
+  const markAllRead = useMutation({
+    mutationFn: api.markAllReportsRead,
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['reports-list'] })
+      void queryClient.invalidateQueries({ queryKey: ['reports-unread-badge'] })
+      void queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] })
+      pushToast(`Marked ${res.marked_count} report(s) as read.`, 'ok')
+    },
+  })
+
+  const suppressRuleMut = useMutation({
+    mutationFn: ({
+      reportId,
+      ruleType,
+      rule,
+    }: {
+      reportId: string
+      ruleType: 'flow' | 'endpoint' | 'fritzbox'
+      rule: Record<string, unknown>
+    }) =>
+      api.suppressReportRule(reportId, {
+        rule_type: ruleType,
+        rule,
+      }),
+    onSuccess: () => {
+      setReviewSuggestion(null)
+      void queryClient.invalidateQueries({ queryKey: ['reports-list'] })
+      void queryClient.invalidateQueries({ queryKey: ['rules-bundle'] })
+      void queryClient.invalidateQueries({ queryKey: ['rules-suggestions'] })
+      pushToast('Suppression rule saved and hot-reloaded.', 'ok')
+    },
+    onError: (err) => {
+      pushToast(err instanceof Error ? err.message : 'Failed to apply rule', 'error')
+    },
+  })
+
+  const activeReport =
+    (data?.reports || []).find((r) => r.id === selected?.id) ?? selected
+
+  const handleSelectReport = (rep: SecurityReport) => {
+    setSelected(rep)
+    if (!rep.is_read) {
+      markRead.mutate({ id: rep.id, is_read: true })
+    }
+  }
+
+  return (
+    <AppShell>
+      <div className="mx-auto max-w-7xl space-y-4 px-4 py-5 sm:px-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <ShieldAlert className="h-4 w-4 text-[var(--accent)]" />
+            <h1 className="text-[17px] font-semibold">AI Security Reports</h1>
+            {data && (
+              <Badge tone={data.unread_count > 0 ? 'warn' : 'neutral'}>
+                {data.unread_count} unread / {data.total_count} total
+              </Badge>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Select
+              aria-label="Filter by severity"
+              value={severityFilter}
+              onChange={(e) => setSeverityFilter(e.target.value)}
+            >
+              <option value="">All Severities</option>
+              <option value="CRITICAL">CRITICAL</option>
+              <option value="WARNING">WARNING</option>
+              <option value="INFO">INFO</option>
+            </Select>
+
+            <Button
+              size="sm"
+              variant={unreadOnly ? 'primary' : 'secondary'}
+              onClick={() => setUnreadOnly((v) => !v)}
+            >
+              Unread Only
+            </Button>
+
+            <Button
+              size="sm"
+              disabled={!data || data.unread_count === 0 || markAllRead.isPending}
+              onClick={() => markAllRead.mutate()}
+            >
+              <CheckCheck className="h-3.5 w-3.5" />
+              Mark All Read
+            </Button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
+          <div className="lg:col-span-2">
+            <DataTableWrapper label="Security reports list" className="max-h-[72vh]">
+              <table>
+                <thead>
+                  <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-alt)] text-left text-[12px] text-[var(--text-secondary)]">
+                    <th className="px-3 py-2 font-medium">Severity</th>
+                    <th className="px-3 py-2 font-medium">Report</th>
+                    <th className="px-3 py-2 font-medium">Time</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-subtle)] text-[12.5px]">
+                  {(data?.reports || []).map((rep) => {
+                    const active = activeReport?.id === rep.id
+                    return (
+                      <tr
+                        key={rep.id}
+                        onClick={() => handleSelectReport(rep)}
+                        className={`cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[var(--accent-soft)]'
+                            : 'hover:bg-[var(--bg-surface-hover)]/60'
+                        }`}
+                      >
+                        <td className="px-3 py-2.5 align-top">
+                          <Badge tone={severityTone(rep.severity)}>{rep.severity}</Badge>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="font-medium text-[var(--text-primary)]">
+                            {!rep.is_read && (
+                              <span className="mr-1.5 inline-block h-2 w-2 rounded-full bg-[var(--accent)]" />
+                            )}
+                            {rep.title}
+                          </div>
+                          <div className="mt-0.5 font-mono text-[11px] text-[var(--text-muted)]">
+                            {rep.router_source} &middot; {rep.model_used || 'llm'}
+                          </div>
+                        </td>
+                        <td className="tabular-nums whitespace-nowrap px-3 py-2.5 align-top text-[11.5px] text-[var(--text-secondary)]">
+                          {new Date(rep.created_at).toLocaleString()}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                  {!isLoading && (!data || data.reports.length === 0) && (
+                    <tr>
+                      <td colSpan={3} className="px-4 py-8 text-center text-[var(--text-muted)]">
+                        No reports match the current filters.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </DataTableWrapper>
+          </div>
+
+          <div className="lg:col-span-3">
+            {activeReport ? (
+              <Card className="p-5 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Badge tone={severityTone(activeReport.severity)}>{activeReport.severity}</Badge>
+                      <Badge tone="neutral" className="font-mono">
+                        {activeReport.router_source}
+                      </Badge>
+                      <span className="tabular-nums text-[12px] text-[var(--text-secondary)]">
+                        {new Date(activeReport.created_at).toLocaleString()}
+                      </span>
+                    </div>
+                    <h2 className="mt-2 text-[16px] font-semibold">{activeReport.title}</h2>
+                  </div>
+                  <Button
+                    size="sm"
+                    onClick={() =>
+                      markRead.mutate({ id: activeReport.id, is_read: !activeReport.is_read })
+                    }
+                  >
+                    {activeReport.is_read ? 'Mark Unread' : 'Mark Read'}
+                  </Button>
+                </div>
+
+                <div>
+                  <h3 className="text-[12px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                    Executive Summary
+                  </h3>
+                  <p className="mt-1 whitespace-pre-wrap text-[13.5px] leading-relaxed">
+                    {activeReport.executive_summary}
+                  </p>
+                </div>
+
+                {activeReport.key_findings.length > 0 && (
+                  <div>
+                    <h3 className="text-[12px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                      Key Findings
+                    </h3>
+                    <ul className="mt-1.5 list-disc space-y-1 pl-5 text-[13px]">
+                      {activeReport.key_findings.map((item, idx) => (
+                        <li key={idx}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {activeReport.recommended_actions.length > 0 && (
+                  <div>
+                    <h3 className="text-[12px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                      Recommended Actions
+                    </h3>
+                    <ul className="mt-1.5 list-disc space-y-1 pl-5 text-[13px]">
+                      {activeReport.recommended_actions.map((act, idx) => (
+                        <li key={idx}>{act}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {activeReport.suggested_rules && activeReport.suggested_rules.length > 0 && (
+                  <div className="space-y-2 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-surface-alt)] p-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-[12px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                        Suggested Suppression Rules (Benign Noise)
+                      </h3>
+                      <Link
+                        to="/rules"
+                        className="text-[12px] text-[var(--accent)] hover:underline"
+                      >
+                        Manage Rules &rarr;
+                      </Link>
+                    </div>
+                    <div className="space-y-2">
+                      {activeReport.suggested_rules.map((sug: SuggestedRule) => (
+                        <div
+                          key={sug.rule_id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2"
+                        >
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge tone="neutral" className="uppercase">
+                                {sug.rule_type}
+                              </Badge>
+                              <span className="truncate font-mono text-[12px] text-[var(--text-primary)]">
+                                {sug.summary}
+                              </span>
+                            </div>
+                            <div className="tabular-nums text-[11px] text-[var(--text-muted)]">
+                              Observed hits: {sug.total_hits} &middot; Rule ID:{' '}
+                              <span className="font-mono">{sug.rule_id}</span>
+                            </div>
+                          </div>
+
+                          {sug.already_suppressed ? (
+                            <Badge tone="ok">
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              Suppressed
+                            </Badge>
+                          ) : isAdmin ? (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              onClick={() => setReviewSuggestion(sug)}
+                            >
+                              <ShieldPlus className="h-3.5 w-3.5" />
+                              Review &amp; Suppress
+                            </Button>
+                          ) : (
+                            <span className="text-[11.5px] text-[var(--text-muted)]">
+                              Admin required to suppress
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {activeReport.suspicious_ips.length > 0 && (
+                  <div>
+                    <h3 className="text-[12px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                      Involved IPs
+                    </h3>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {activeReport.suspicious_ips.map((ip) => (
+                        <Badge key={ip} tone="neutral" className="font-mono">
+                          {ip}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {activeReport.trigger_reasons.length > 0 && (
+                  <div>
+                    <h3 className="text-[12px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                      Trigger Reasons
+                    </h3>
+                    <div className="mt-1 text-[12px] text-[var(--text-secondary)]">
+                      {activeReport.trigger_reasons.join(' • ')}
+                    </div>
+                  </div>
+                )}
+
+                <div className="border-t border-[var(--border-subtle)] pt-3 text-[12px] text-[var(--text-muted)] font-mono">
+                  Model: {activeReport.model_used || 'unknown'} &middot; Tokens:{' '}
+                  {activeReport.input_tokens} in / {activeReport.output_tokens} out
+                </div>
+              </Card>
+            ) : (
+              <Card className="p-8 text-center text-[var(--text-muted)]">
+                Select a report on the left to inspect findings and recommended actions.
+              </Card>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {activeReport && (
+        <RuleEditorModal
+          open={Boolean(reviewSuggestion)}
+          onOpenChange={(open) => {
+            if (!open) setReviewSuggestion(null)
+          }}
+          ruleType={reviewSuggestion?.rule_type || 'flow'}
+          mode="review"
+          initialRule={
+            reviewSuggestion ? { ...reviewSuggestion.rule, enabled: true } : null
+          }
+          broadWarning={
+            reviewSuggestion?.rule_type === 'flow' &&
+            reviewSuggestion.rule.dst_ip === '*' &&
+            !reviewSuggestion.rule.dst_host
+              ? 'Broad destination wildcard (*): verify source port and protocol carefully before enabling.'
+              : reviewSuggestion?.broad_warning
+          }
+          isSaving={suppressRuleMut.isPending}
+          onSave={(editedRule) => {
+            if (!reviewSuggestion) return
+            suppressRuleMut.mutate({
+              reportId: activeReport.id,
+              ruleType: reviewSuggestion.rule_type,
+              rule: editedRule,
+            })
+          }}
+        />
+      )}
+    </AppShell>
+  )
+}

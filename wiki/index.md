@@ -29,6 +29,7 @@ Welcome to the **PfsenseMon** LLM Wiki & Open Knowledge Format (OKF) catalog. Ag
 - [Hermes Agent Interactive SOC Skill](components/hermes-agent-skill.md) — Zero-dependency CLI tool (`hermes_skill/query_pfsense_loki.py`) allowing the isolated Ubuntu Hermes Agent to query Loki over `TCP 3100`.
 - [Cross-Platform Go Endpoint Agent (pfsensemon-agent)](components/endpoint-agent.md) — Pure-Go static auditing agent (`agent/`) for macOS, Linux, and QNAP NAS with ordered autodiscovery, `balanced`/`minimal` privacy profiles, and gzip Bearer delivery to Vector `TCP 5142`.
 - [AVM FRITZ!Box Standalone Monitoring (TR-064)](components/fritzbox-monitoring.md) — Standalone FRITZ!Box TR-064 collector (`fritzbox-collector/`), multi-language log parser, state-diff engine, Vector HTTP `TCP 5143` pipeline, Zero-Token suppression (`known_fritzbox_rules.json`), and isolated Compose stack.
+- [XSenseMon Web UI & Zero-Docker-Socket Hot-Reload Control Plane](components/web-ui-and-hot-reload.md) — Dedicated FastAPI + React/TypeScript Web UI (`web/`), encrypted SQLite WAL runtime store (`shared/runtime_store/`), Vector `--watch-config` live reloads, guided auto-discovery wizard (including pfSense + FRITZ!Box Double-NAT DMZ), and Dark/Light Xormon-inspired interface.
 
 ## Operational Runbooks (`runbooks/`)
 

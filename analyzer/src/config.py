@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import ipaddress
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
@@ -128,6 +130,7 @@ class AppConfig:
     fritzbox_wan_reconnect_threshold: int = 3
 
     # Telegram Bot settings
+    telegram_enabled: bool = True
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
     telegram_enable_raw_fallback: bool = True
@@ -252,6 +255,11 @@ class AppConfig:
             load_dotenv()
 
         default_ports = "53,80,123,443,465,587,853,993,51820,1194"
+        telegram_enabled = os.getenv("TELEGRAM_ENABLED", "true").lower() in {
+            "1",
+            "true",
+            "yes",
+        }
         raw_fallback = os.getenv("TELEGRAM_ENABLE_RAW_FALLBACK", "true").lower() in {
             "1",
             "true",
@@ -358,6 +366,7 @@ class AppConfig:
             fritzbox_wan_reconnect_threshold=max(
                 1, int(os.getenv("FRITZBOX_WAN_RECONNECT_THRESHOLD", "3"))
             ),
+            telegram_enabled=telegram_enabled,
             telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
             telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip(),
             telegram_enable_raw_fallback=raw_fallback,
@@ -394,5 +403,120 @@ class AppConfig:
             pfsense_gateway_ips=_parse_csv_set(os.getenv("PFSENSE_GATEWAY_IPS")),
             state_file_path=Path(
                 os.getenv("STATE_FILE_PATH", "/tmp/pfsensemon_dedup_cache.json")
+            ),
+        )
+
+    @classmethod
+    def from_runtime_settings(
+        cls,
+        settings: Mapping[str, Any],
+        loki_url_override: str | None = None,
+    ) -> AppConfig:
+        """Build AppConfig from decrypted RuntimeStore settings dictionary."""
+        default_ports = "53,80,123,443,465,587,853,993,51820,1194"
+        provider = str(settings.get("llm_provider") or "anthropic").strip().lower() or "anthropic"
+        anthropic_key = str(settings.get("anthropic_api_key") or "").strip()
+        anthropic_base = normalize_anthropic_base_url(
+            str(settings.get("anthropic_base_url") or "https://api.minimax.io/anthropic")
+        )
+        anthropic_model = str(settings.get("anthropic_model") or "MiniMax-M2.5").strip()
+
+        raw_llm_key = str(settings.get("llm_api_key") or "").strip()
+        effective_input_key = raw_llm_key or anthropic_key
+        raw_llm_base = str(settings.get("llm_base_url") or "").strip() or (
+            anthropic_base if provider == "anthropic" else ""
+        )
+        raw_llm_model = str(settings.get("llm_model") or "").strip() or (
+            anthropic_model if provider == "anthropic" else ""
+        )
+
+        loki_url = (
+            loki_url_override
+            or os.getenv("LOKI_INTERNAL_URL")
+            or os.getenv("LOKI_URL")
+            or "http://loki:3100"
+        ).rstrip("/")
+
+        return cls(
+            anthropic_api_key=anthropic_key,
+            anthropic_base_url=anthropic_base,
+            anthropic_model=anthropic_model,
+            ai_report_language=str(settings.get("ai_report_language") or "Italian").strip(),
+            llm_provider=provider,
+            llm_api_key=effective_input_key,
+            llm_base_url=raw_llm_base,
+            llm_model=raw_llm_model,
+            llm_timeout_seconds=max(5.0, float(settings.get("llm_timeout_seconds") or 90.0)),
+            llm_max_tokens=max(256, int(settings.get("llm_max_tokens") or 2500)),
+            llm_reasoning_effort=str(settings.get("llm_reasoning_effort") or "").strip().lower(),
+            llm_structured_output=bool(settings.get("llm_structured_output", True)),
+            openrouter_site_url=os.getenv(
+                "OPENROUTER_SITE_URL", "https://github.com/alexraio/XSenseMonAI"
+            ).strip(),
+            openrouter_app_name=os.getenv("OPENROUTER_APP_NAME", "XSenseMon").strip(),
+            enable_geoip=bool(settings.get("enable_geoip", True)),
+            dhcp_lease_ttl_hours=max(1, int(settings.get("dhcp_lease_ttl_hours") or 168)),
+            enable_ptr_fallback=bool(settings.get("enable_ptr_fallback", True)),
+            enable_endpoint_audit=bool(settings.get("enable_endpoint_audit", True)),
+            endpoint_auth_fail_threshold=max(
+                1, int(settings.get("endpoint_auth_fail_threshold") or 3)
+            ),
+            endpoint_correlation_window_seconds=max(
+                10, int(settings.get("endpoint_correlation_window_seconds") or 90)
+            ),
+            known_endpoint_rules_path=Path(
+                os.getenv("KNOWN_ENDPOINT_RULES_PATH", "/app/config/known_endpoint_rules.json")
+            ),
+            router_source=str(settings.get("router_source") or "pfsense").strip().lower()
+            or "pfsense",
+            known_fritzbox_rules_path=Path(
+                os.getenv("KNOWN_FRITZBOX_RULES_PATH", "/app/config/known_fritzbox_rules.json")
+            ),
+            fritzbox_auth_fail_threshold=max(
+                1, int(settings.get("fritzbox_auth_fail_threshold") or 3)
+            ),
+            fritzbox_wan_reconnect_threshold=max(
+                1, int(settings.get("fritzbox_wan_reconnect_threshold") or 3)
+            ),
+            telegram_enabled=bool(settings.get("telegram_enabled", False)),
+            telegram_bot_token=str(settings.get("telegram_bot_token") or "").strip(),
+            telegram_chat_id=str(settings.get("telegram_chat_id") or "").strip(),
+            telegram_enable_raw_fallback=bool(settings.get("telegram_enable_raw_fallback", True)),
+            loki_url=loki_url,
+            analysis_interval_minutes=max(
+                1, int(settings.get("analysis_interval_minutes") or 15)
+            ),
+            max_catchup_minutes=max(0, int(settings.get("max_catchup_minutes") or 1440)),
+            monitoring_mode=str(settings.get("monitoring_mode") or "auto").strip().lower()
+            or "auto",
+            onboarding_duration_hours=max(
+                0, int(settings.get("onboarding_duration_hours") or 48)
+            ),
+            wan_block_hit_threshold=max(1, int(settings.get("wan_block_hit_threshold") or 50)),
+            wan_port_scan_threshold=max(1, int(settings.get("wan_port_scan_threshold") or 8)),
+            outbound_suspicious_threshold=max(
+                1, int(settings.get("outbound_suspicious_threshold") or 1)
+            ),
+            auth_event_threshold=max(1, int(settings.get("auth_event_threshold") or 1)),
+            alert_dedup_ttl_minutes=max(0, int(settings.get("alert_dedup_ttl_minutes") or 120)),
+            max_prompt_items_per_tier=max(5, int(settings.get("max_prompt_items_per_tier") or 25)),
+            whitelist_internal_ips=_parse_csv_set(
+                str(settings.get("whitelist_internal_ips") or "")
+            ),
+            whitelist_external_ips=_parse_csv_set(
+                str(settings.get("whitelist_external_ips") or "")
+            ),
+            whitelist_outbound_ports=_parse_csv_set(
+                str(settings.get("whitelist_outbound_ports") or default_ports)
+            ),
+            whitelist_flows=_parse_flow_set(str(settings.get("whitelist_flows") or "")),
+            known_flows_path=Path(os.getenv("KNOWN_FLOWS_PATH", "/app/config/known_flows.json")),
+            pfsense_wan_interfaces=_parse_csv_set(
+                str(settings.get("pfsense_wan_interfaces") or "").strip() or DEFAULT_WAN_INTERFACES
+            ),
+            pfsense_interface_context=str(settings.get("pfsense_interface_context") or "").strip(),
+            pfsense_gateway_ips=_parse_csv_set(str(settings.get("pfsense_gateway_ips") or "")),
+            state_file_path=Path(
+                os.getenv("STATE_FILE_PATH", "/app/state/dedup_cache.json")
             ),
         )
