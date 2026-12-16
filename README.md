@@ -66,7 +66,7 @@ While XSenseMonAI was born with deep, native integration for **pfSense** and **O
 - **Supported LLM Runtimes**: LM Studio, Ollama, vLLM, OpenAI, MiniMax, Anthropic, OpenRouter
 - **Package & Environment Management**: [`uv`](https://docs.astral.sh/uv/), `pytest`, `ruff`
 - **CI/CD**: GitHub Actions (`.github/workflows/ci.yml`) validating Python 3.12/3.13, Vector VRL syntax, OKF Wiki integrity, and Docker builds
-- **Alerting**: Telegram Bot HTTP API + `[AI_REPORT]` stream ingestion back into Loki
+- **Alerting**: Telegram Bot HTTP API + optional SMTP Email (`STARTTLS`/`SSL`/LAN relay) + `[AI_REPORT]` stream ingestion back into Loki
 - **Interactive SOC Agent**: Hermes Agent custom skill (`hermes_skill/`)
 
 ---
@@ -120,7 +120,8 @@ PfsenseMon/
 │       ├── loki_client.py           # LogQL query_range & report push client
 │       ├── filter_engine.py         # Zero-Token threshold evaluator & TTL deduplication cache
 │       ├── ai_analyst.py            # Multi-provider LLM client with JSON schema & thinking filter
-│       ├── notifier.py              # Telegram Bot HTML notifier with paragraph chunking & auto-discovery
+│       ├── notifier.py              # Multi-channel dispatcher + Telegram Bot HTML notifier
+│       ├── email_notifier.py        # Stdlib SMTP Email notifier (STARTTLS/SSL/LAN relay & HTML reports)
 │       └── main.py                  # Periodic scheduler & CLI entrypoint
 ├── hermes_skill/
 │   ├── SKILL.md                     # Hermes Agent skill definition
@@ -288,6 +289,11 @@ LLM_MODEL=google/gemini-2.5-flash
 | `MAX_PROMPT_ITEMS_PER_TIER` | Max number of top offenders included per security tier | `15` (or `5` for small models) |
 | `TELEGRAM_BOT_TOKEN` | Telegram Bot token from `@BotFather` | `123456:AAF...` |
 | `TELEGRAM_CHAT_ID` | Numeric Telegram chat ID (or bot username for auto-discovery) | `123456789` |
+| `EMAIL_ENABLED` | Enable automatic SMTP email alerts (`true`/`false`) | `false` |
+| `SMTP_HOST` | SMTP relay hostname or IP | `smtp.example.com` |
+| `SMTP_PORT` / `SMTP_SECURITY` | SMTP port (`587`/`465`/`25`) and mode (`starttls`/`ssl`/`none`) | `587` / `starttls` |
+| `EMAIL_FROM` / `EMAIL_TO` | Sender address and comma-separated recipient list | `alerts@example.com` / `admin@example.com` |
+| `EMAIL_MIN_SEVERITY` | Minimum severity for automatic email alerts (`INFO`/`WARNING`/`CRITICAL`) | `WARNING` |
 | `VECTOR_SYSLOG_PORT` | UDP port exposed for pfSense syslog | `5140` |
 | `LOKI_HTTP_PORT` | TCP port exposed for Grafana & Hermes | `3100` |
 | `PFSENSE_WAN_INTERFACES` | Comma-separated WAN interface names (`direction="in"` traffic is classified as WAN Tier 2/3 even in Double-NAT/DMZ setups) | `wan,igb0,em0,vtnet0,pppoe0,ix0,re0,igc0` |

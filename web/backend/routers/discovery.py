@@ -15,6 +15,7 @@ from ..discovery_service import (
     probe_fritzbox_tr064,
     probe_local_llm_endpoints,
     run_pipeline_smoke_test,
+    send_email_test_message,
     send_telegram_test_message,
     test_llm_connection,
     verify_telegram_bot,
@@ -43,6 +44,18 @@ class TelegramVerifyRequest(BaseModel):
 class TelegramTestRequest(BaseModel):
     bot_token: str = Field(default="")
     chat_id: str = Field(default="")
+
+
+class EmailTestRequest(BaseModel):
+    smtp_host: str = Field(default="")
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_security: str = Field(default="starttls")
+    smtp_username: str = Field(default="")
+    smtp_password: str = Field(default="")
+    smtp_verify_tls: bool = Field(default=True)
+    email_from: str = Field(default="")
+    email_to: str = Field(default="")
+    email_subject_prefix: str = Field(default="")
 
 
 class PfSenseDiscoveryRequest(BaseModel):
@@ -179,6 +192,30 @@ def telegram_test(
         token = str(raw.get("telegram_bot_token") or "")
     chat_id = payload.chat_id.strip() or str(raw.get("telegram_chat_id") or "")
     return send_telegram_test_message(token, chat_id)
+
+
+@router.post("/email/test")
+def email_test(
+    payload: EmailTestRequest,
+    _admin: AdminUserDep,
+    store: StoreDep,
+) -> dict[str, Any]:
+    raw = store.get_raw_settings()
+    password = payload.smtp_password
+    if not password or "*" in password:
+        password = str(raw.get("smtp_password") or "")
+    return send_email_test_message(
+        smtp_host=payload.smtp_host.strip() or str(raw.get("smtp_host") or ""),
+        smtp_port=payload.smtp_port or int(raw.get("smtp_port") or 587),
+        smtp_security=payload.smtp_security.strip() or str(raw.get("smtp_security") or "starttls"),
+        smtp_username=payload.smtp_username.strip() or str(raw.get("smtp_username") or ""),
+        smtp_password=password,
+        smtp_verify_tls=payload.smtp_verify_tls,
+        email_from=payload.email_from.strip() or str(raw.get("email_from") or ""),
+        email_to=payload.email_to.strip() or str(raw.get("email_to") or ""),
+        email_subject_prefix=payload.email_subject_prefix.strip()
+        or str(raw.get("email_subject_prefix") or ""),
+    )
 
 
 @router.post("/pfsense/syslog")

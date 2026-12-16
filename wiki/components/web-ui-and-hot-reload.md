@@ -21,7 +21,7 @@ The **XSenseMon** Web UI (`web/`) provides a clean, utilitarian control plane in
 
 1. **Shared Encrypted SQLite Runtime Store ([`shared/runtime_store/`](../../shared/runtime_store/db.py))**:
    - Stored in `/app/data/xsensemon.db` (SQLite WAL mode) with deterministic non-root UID/GID `10001:10001` shared across `web`, `analyzer`, and `fritzbox-collector`.
-   - Secrets (`ANTHROPIC_API_KEY`, `LLM_API_KEY`, `TELEGRAM_BOT_TOKEN`, `FRITZBOX_PASSWORD`, `ENDPOINT_INGEST_TOKEN`, `FRITZBOX_INGEST_TOKEN`) are encrypted at rest using Fernet (`SecretBox` with `0600` `/app/data/.secret.key`) and masked in all API responses.
+   - Secrets (`ANTHROPIC_API_KEY`, `LLM_API_KEY`, `TELEGRAM_BOT_TOKEN`, `SMTP_PASSWORD`, `FRITZBOX_PASSWORD`, `ENDPOINT_INGEST_TOKEN`, `FRITZBOX_INGEST_TOKEN`) are encrypted at rest using Fernet (`SecretBox` with `0600` `/app/data/.secret.key`) and masked in all API responses.
    - Every configuration change atomically increments `config_version` and records an audit entry.
 
 2. **Vector Live Pipeline Reload ([`vector_renderer.py`](../../shared/runtime_store/vector_renderer.py))**:
@@ -45,7 +45,7 @@ The **XSenseMon** Web UI (`web/`) provides a clean, utilitarian control plane in
 - **Router & Double-NAT DMZ Discovery ([`discovery_service.py`](../../web/backend/discovery_service.py), [`loki_reader.py`](../../web/backend/loki_reader.py))**:
   - Passive Loki `{app="pfsense"}` inspection discovers gateway IPs, interfaces, and RFC1918 WAN traffic patterns, while probing an optional upstream FRITZ!Box (`192.168.178.1`).
   - When pfSense sits behind an upstream FRITZ!Box in DMZ (`pfsense_double_nat_dmz=true`), `router_source` stays `pfsense`, `<wan_iface>:WAN:<dmz_subnet>` context is preserved, and `fritzbox-collector` remains in **Standby**.
-- **LLM & Telegram Auto-Discovery**: Probes local Ollama (`11434`) and LM Studio (`1234`), validates cloud/local LLM connections, and optionally verifies Telegram bots + `/getUpdates` `chat_id` (supporting **Web UI-only** operation when Telegram is disabled).
+- **LLM, Telegram & Email (SMTP) Auto-Discovery**: Probes local Ollama (`11434`) and LM Studio (`1234`), validates cloud/local LLM connections, verifies Telegram bots + `/getUpdates` `chat_id`, and configures optional SMTP email alerts (`STARTTLS`/`SSL`/LAN relay, provider presets, `POST /api/discovery/email/test`, and severity threshold filtering) while still supporting **Web UI-only** operation when notifications are disabled.
 
 ## Milestone 2 Operations (Rules, Reports Suppress, Network & Event Explorer)
 
@@ -53,8 +53,9 @@ The **XSenseMon** Web UI (`web/`) provides a clean, utilitarian control plane in
   - `web/Dockerfile` copies `analyzer/src/` so `KnownFlowsStore`, `KnownEndpointRulesStore`, and `KnownFritzBoxRulesStore` remain single-source-of-truth across API and analyzer (`config/known_*.json`).
   - Supports toggling enabled state, creating/editing (`PUT /api/rules/{kind}/{rule_id}` replacing stale selector-hashed IDs atomically)/deleting rules with catch-all wildcard rejection (`HTTP 400`), viewing read-only inline `WHITELIST_FLOWS` entries, and updating Global Whitelists (`PUT /api/rules/whitelists` with Vector reload for outbound ports).
   - **Rule Advisor (`GET /api/rules/suggestions?hours=24|168`)**: Aggregates unsuppressed candidates across Known Flows, Endpoint Rules, and FRITZ!Box Rules from recent Loki telemetry + AI reports, surfacing broad-wildcard warnings and opening the **Review & Edit** modal (`RuleEditorModal`) so no rule is saved blindly.
-- **Review & Suppress from Reports ([`reports.py`](../../web/backend/routers/reports.py), `ReportsPage.tsx`)**:
+- **Review, Suppress & On-Demand Email from Reports ([`reports.py`](../../web/backend/routers/reports.py), `ReportsPage.tsx`)**:
   - `ai_reports.suggested_rules_json` (migrated idempotently in `RuntimeStore._init_schema()`) stores deterministic suggestions built by [`analyzer/src/main.py`](../../analyzer/src/main.py). Admins review and adjust fields in `RuleEditorModal` (including draft/disabled mode) before persisting via `POST /api/reports/{id}/suppress`.
+  - Admins can also forward any stored report on demand via `POST /api/reports/{id}/email` (`Send via Email` modal) to default or custom comma-separated recipients with full audit logging (`report.send_email`).
 - **Network Inventory, Endpoint Enrollment & Event Explorer ([`network.py`](../../web/backend/routers/network.py), `NetworkPage.tsx`)**:
   - Reads `analyzer_state:/app/analyzer_state:ro` (`dhcp_leases.json`) combined with bounded Loki queries, fast parallel TTL-cached Reverse DNS (`PTR`) fallback (`0.5s` deadline), MAC OUI vendor enrichment, and `pfsense_interface_context` subnet mapping for LAN device discovery.
   - Exposes connected `pfsensemon-agent` health (`online`/`stale`/`offline`), admin-only token reveal/rotation + per-OS installer snippets, and allowlisted LogQL Event Explorer search (with clean DHCP/auth formatting and Review & Suppress rule creation).

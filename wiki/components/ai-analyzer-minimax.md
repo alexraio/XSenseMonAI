@@ -29,7 +29,8 @@ The `pfsensemon-analyzer` container (`analyzer/`) is the brain of **PfsenseMon**
 - [`filter_engine.py`](../../analyzer/src/filter_engine.py) (`ZeroTokenFilterEngine`, `DeduplicationCache`): Threshold evaluation and persistent TTL anti-spam cache.
 - [`geoip.py`](../../analyzer/src/geoip.py) (`resolve_geoip_batch`, `enrich_evaluation_with_geoip`): Post-filter batch GeoIP/ASN lookup (`country`, `country_code`, `city`, `isp`, `asn`) triggered only when `should_invoke_ai == True` and `ENABLE_GEOIP=true`.
 - [`ai_analyst.py`](../../analyzer/src/ai_analyst.py) (`AnthropicSOCAnalyst` / `SOCAnalyst`, `LLMResponseError`): Multi-provider LLM client with exponential backoff, `<think>...</think>` reasoning tag stripping, fail-fast rejection of empty/truncated reasoning responses, and structured JSON extraction.
-- [`notifier.py`](../../analyzer/src/notifier.py) (`TelegramNotifier`): Sends HTML-formatted Telegram alerts with automatic numeric `chat_id` discovery via `getUpdates`, inline GeoIP/ASN labels (`DE · Hetzner · AS24940`), and raw fallback alerts if the LLM API is unreachable.
+- [`notifier.py`](../../analyzer/src/notifier.py) (`TelegramNotifier`, `NotificationDispatcher`): Sends HTML-formatted Telegram alerts with automatic numeric `chat_id` discovery via `getUpdates`, inline GeoIP/ASN labels (`DE · Hetzner · AS24940`), and raw fallback alerts if the LLM API is unreachable; fans out alerts independently across enabled notification channels (`TelegramNotifier` + `EmailNotifier`).
+- [`email_notifier.py`](../../analyzer/src/email_notifier.py) (`EmailNotifier`, `SMTPSettings`, `send_smtp_message`): Zero-dependency stdlib SMTP notification client supporting `STARTTLS` (`587`), `SSL/TLS` (`465`), and unauthenticated LAN relays (`25`), responsive HTML + plain-text multipart report templates, `EMAIL_MIN_SEVERITY` filtering (`INFO`/`WARNING`/`CRITICAL`), multi-recipient delivery, and strict CR/LF header injection validation.
 - [`scheduler.py`](../../analyzer/src/scheduler.py) (`plan_analysis_windows`, `SchedulerState`, `ModeResolution`): Wall-clock window planning with a persisted cursor (`scheduler_state.json`) that backfills windows missed while the Docker host was suspended, plus automatic `onboarding` $\rightarrow$ `steady` lifecycle resolution (`resolve_active_mode`).
 - [`log_redaction.py`](../../analyzer/src/log_redaction.py) (`configure_logging`, `SecretRedactingFilter`, `mask_identifier`): Root logging setup that scrubs Telegram bot tokens and configured API keys from every log record and silences `httpx`/`httpcore` request logs.
 - [`network_context.py`](../../analyzer/src/network_context.py) (`parse_interface_context`, `format_rule_tracker`, `is_ip_outside_subnet`, `is_gateway_ip`, `lookup_mac_vendor`): Enriches Tier 1/Tier 2 summaries with interface roles/CIDRs (`PFSENSE_INTERFACE_CONTEXT`), built-in pfSense `rule_tracker` decoding (e.g., `1000000103` → *Default deny IPv4*), out-of-subnet source detection (e.g., transient VPN client or mobile handover packets), gateway target attribution (`PFSENSE_GATEWAY_IPS` + syslog sender `host`), and offline IEEE OUI / LAA randomized MAC labeling.
@@ -93,8 +94,8 @@ The daemon now:
 ## 6. Log Hygiene & Secret Redaction
 
 - `httpx`/`httpcore` loggers are set to `WARNING`: their INFO request lines embedded the full Telegram Bot API URL (`/bot<TOKEN>/sendMessage`).
-- A handler-level `SecretRedactingFilter` replaces any Telegram-token-shaped string and the configured `TELEGRAM_BOT_TOKEN` / LLM API keys (≥ 12 chars) with `<REDACTED>` in messages **and** tracebacks.
-- Delivery confirmations mask the chat ID (`******789`).
+- A handler-level `SecretRedactingFilter` replaces any Telegram-token-shaped string and the configured `TELEGRAM_BOT_TOKEN`, `SMTP_PASSWORD`, and LLM API keys (≥ 12 chars) with `<REDACTED>` in messages **and** tracebacks.
+- Delivery confirmations mask the Telegram chat ID (`******789`) and recipient email addresses (`a***@example.com`).
 - The Zero-Token skip message reports the configured provider (`Skipping LLM call (provider=openai, 0 tokens spent)`) instead of always mentioning Anthropic.
 
 ---

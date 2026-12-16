@@ -44,6 +44,7 @@ def dashboard_overview(
             else raw.get("llm_model")
         ),
         "telegram_enabled": bool(raw.get("telegram_enabled", False)),
+        "email_enabled": bool(raw.get("email_enabled", False)),
         "config_version": sys_status["config_version"],
         "services": sys_status["services"],
         "loki_ready": telemetry["loki_ready"],

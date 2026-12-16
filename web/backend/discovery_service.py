@@ -6,7 +6,9 @@ import contextlib
 import json
 import logging
 import os
+import smtplib
 import socket
+import ssl
 import time
 from pathlib import Path
 from typing import Any
@@ -19,6 +21,13 @@ from runtime_store import (
     has_meaningful_legacy_env,
     mask_secret,
     parse_legacy_env_file,
+)
+from src.email_notifier import (
+    SMTPSettings,
+    mask_email_address,
+    parse_recipient_list,
+    render_test_email,
+    send_smtp_message,
 )
 
 from .loki_reader import _query_loki_range, check_loki_ready
@@ -493,3 +502,81 @@ def run_pipeline_smoke_test(
         "ok": False,
         "message": "Test packet was sent to Vector, but did not appear in Loki within 8 seconds.",
     }
+
+
+def send_email_test_message(
+    *,
+    smtp_host: str,
+    smtp_port: int,
+    smtp_security: str,
+    smtp_username: str,
+    smtp_password: str,
+    smtp_verify_tls: bool,
+    email_from: str,
+    email_to: str,
+    email_subject_prefix: str = "",
+) -> dict[str, Any]:
+    """Send a diagnostic SMTP test email and return structured status feedback."""
+    clean_host = (smtp_host or "").strip()
+    if not clean_host:
+        return {"ok": False, "message": "SMTP host is required."}
+
+    security = (smtp_security or "starttls").strip().lower() or "starttls"
+    if security not in {"starttls", "ssl", "none"}:
+        return {"ok": False, "message": f"Unsupported SMTP security mode '{security}'."}
+
+    try:
+        recipients = parse_recipient_list(email_to)
+    except ValueError as exc:
+        return {"ok": False, "message": str(exc)}
+    if not recipients:
+        return {"ok": False, "message": "At least one recipient email address is required."}
+
+    effective_from = (email_from or smtp_username).strip()
+    if not effective_from:
+        return {"ok": False, "message": "Sender address (From) or SMTP username is required."}
+
+    smtp_settings = SMTPSettings(
+        host=clean_host,
+        port=int(smtp_port or 587),
+        security=security,
+        username=(smtp_username or "").strip(),
+        password=smtp_password or "",
+        verify_tls=bool(smtp_verify_tls),
+        from_addr=effective_from,
+        to_addrs=tuple(recipients),
+        subject_prefix=(email_subject_prefix or "").strip(),
+        timeout_seconds=15.0,
+    )
+
+    try:
+        subject, plain_body, html_body = render_test_email(
+            subject_prefix=smtp_settings.subject_prefix
+        )
+        delivered = send_smtp_message(
+            smtp_settings,
+            subject=subject,
+            plain_body=plain_body,
+            html_body=html_body,
+        )
+        masked = ", ".join(mask_email_address(r) for r in delivered)
+        return {
+            "ok": True,
+            "message": f"Test email delivered via {clean_host}:{smtp_settings.port} to {masked}.",
+        }
+    except smtplib.SMTPAuthenticationError as exc:
+        return {
+            "ok": False,
+            "message": (
+                f"SMTP authentication failed ({exc.smtp_code}). "
+                "Verify username and password (cloud providers like Gmail, iCloud, and Outlook require an App Password)."
+            ),
+        }
+    except ssl.SSLError as exc:
+        return {
+            "ok": False,
+            "message": f"SMTP TLS/SSL handshake failed: {exc}. Verify port/security mode or disable TLS verification only for self-signed LAN relays.",
+        }
+    except (smtplib.SMTPException, OSError, ValueError) as exc:
+        return {"ok": False, "message": f"SMTP error: {exc}"}
+

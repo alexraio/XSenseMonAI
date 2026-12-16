@@ -97,12 +97,25 @@ export function WizardPage() {
   } | null>(null)
   const [testingLlm, setTestingLlm] = useState(false)
 
-  // Step 4: Telegram
+  // Step 4: Notifications (Telegram & Email SMTP)
   const [telegramEnabled, setTelegramEnabled] = useState(false)
   const [telegramBotToken, setTelegramBotToken] = useState('')
   const [telegramChatId, setTelegramChatId] = useState('')
   const [tgStatus, setTgStatus] = useState<{ ok: boolean; message: string } | null>(null)
   const [tgBusy, setTgBusy] = useState(false)
+
+  const [emailEnabled, setEmailEnabled] = useState(false)
+  const [smtpHost, setSmtpHost] = useState('')
+  const [smtpPort, setSmtpPort] = useState('587')
+  const [smtpSecurity, setSmtpSecurity] = useState<'starttls' | 'ssl' | 'none'>('starttls')
+  const [smtpUsername, setSmtpUsername] = useState('')
+  const [smtpPassword, setSmtpPassword] = useState('')
+  const [smtpVerifyTls, setSmtpVerifyTls] = useState(true)
+  const [emailFrom, setEmailFrom] = useState('')
+  const [emailTo, setEmailTo] = useState('')
+  const [emailMinSeverity, setEmailMinSeverity] = useState<'INFO' | 'WARNING' | 'CRITICAL'>('WARNING')
+  const [emailStatus, setEmailStatus] = useState<{ ok: boolean; message: string } | null>(null)
+  const [emailBusy, setEmailBusy] = useState(false)
 
   // Step 5: Apply & Verify
   const [applying, setApplying] = useState(false)
@@ -144,6 +157,23 @@ export function WizardPage() {
         if (typeof s.ai_report_language === 'string' && s.ai_report_language) setAiLanguage(s.ai_report_language)
         if (typeof s.telegram_enabled === 'boolean') setTelegramEnabled(s.telegram_enabled)
         if (typeof s.telegram_chat_id === 'string') setTelegramChatId(s.telegram_chat_id)
+        if (typeof s.email_enabled === 'boolean') setEmailEnabled(s.email_enabled)
+        if (typeof s.smtp_host === 'string') setSmtpHost(s.smtp_host)
+        if (s.smtp_port) setSmtpPort(String(s.smtp_port))
+        if (s.smtp_security === 'starttls' || s.smtp_security === 'ssl' || s.smtp_security === 'none') {
+          setSmtpSecurity(s.smtp_security)
+        }
+        if (typeof s.smtp_username === 'string') setSmtpUsername(s.smtp_username)
+        if (typeof s.smtp_verify_tls === 'boolean') setSmtpVerifyTls(s.smtp_verify_tls)
+        if (typeof s.email_from === 'string') setEmailFrom(s.email_from)
+        if (typeof s.email_to === 'string') setEmailTo(s.email_to)
+        if (
+          s.email_min_severity === 'INFO' ||
+          s.email_min_severity === 'WARNING' ||
+          s.email_min_severity === 'CRITICAL'
+        ) {
+          setEmailMinSeverity(s.email_min_severity)
+        }
         if (typeof s.fritzbox_host === 'string' && s.fritzbox_host) setFbHost(s.fritzbox_host)
         if (s.fritzbox_port) setFbPort(String(s.fritzbox_port))
         if (typeof s.fritzbox_use_tls === 'boolean') setFbUseTls(s.fritzbox_use_tls)
@@ -201,6 +231,23 @@ export function WizardPage() {
         if (typeof s.ai_report_language === 'string' && s.ai_report_language) setAiLanguage(s.ai_report_language)
         if (typeof s.telegram_enabled === 'boolean') setTelegramEnabled(s.telegram_enabled)
         if (typeof s.telegram_chat_id === 'string') setTelegramChatId(s.telegram_chat_id)
+        if (typeof s.email_enabled === 'boolean') setEmailEnabled(s.email_enabled)
+        if (typeof s.smtp_host === 'string') setSmtpHost(s.smtp_host)
+        if (s.smtp_port) setSmtpPort(String(s.smtp_port))
+        if (s.smtp_security === 'starttls' || s.smtp_security === 'ssl' || s.smtp_security === 'none') {
+          setSmtpSecurity(s.smtp_security)
+        }
+        if (typeof s.smtp_username === 'string') setSmtpUsername(s.smtp_username)
+        if (typeof s.smtp_verify_tls === 'boolean') setSmtpVerifyTls(s.smtp_verify_tls)
+        if (typeof s.email_from === 'string') setEmailFrom(s.email_from)
+        if (typeof s.email_to === 'string') setEmailTo(s.email_to)
+        if (
+          s.email_min_severity === 'INFO' ||
+          s.email_min_severity === 'WARNING' ||
+          s.email_min_severity === 'CRITICAL'
+        ) {
+          setEmailMinSeverity(s.email_min_severity)
+        }
         pushToast('Existing .env settings imported securely.', 'ok')
       }
     } catch (err) {
@@ -337,6 +384,31 @@ export function WizardPage() {
     }
   }
 
+  const handleTestEmail = async () => {
+    setEmailBusy(true)
+    setEmailStatus(null)
+    try {
+      const res = await api.testEmail({
+        smtp_host: smtpHost.trim(),
+        smtp_port: Number(smtpPort) || 587,
+        smtp_security: smtpSecurity,
+        smtp_username: smtpUsername.trim(),
+        smtp_password: smtpPassword,
+        smtp_verify_tls: smtpVerifyTls,
+        email_from: emailFrom.trim(),
+        email_to: emailTo.trim(),
+      })
+      setEmailStatus({ ok: res.ok, message: res.message })
+    } catch (err) {
+      setEmailStatus({
+        ok: false,
+        message: err instanceof ApiError ? err.message : 'SMTP test failed',
+      })
+    } finally {
+      setEmailBusy(false)
+    }
+  }
+
   const handleCompleteWizard = async () => {
     setApplying(true)
     try {
@@ -363,11 +435,21 @@ export function WizardPage() {
         ai_report_language: aiLanguage.trim() || 'Italian',
         telegram_enabled: telegramEnabled,
         telegram_chat_id: telegramEnabled ? telegramChatId.trim() : '',
+        email_enabled: emailEnabled,
+        smtp_host: smtpHost.trim(),
+        smtp_port: Number(smtpPort) || 587,
+        smtp_security: smtpSecurity,
+        smtp_username: smtpUsername.trim(),
+        smtp_verify_tls: smtpVerifyTls,
+        email_from: emailFrom.trim(),
+        email_to: emailTo.trim(),
+        email_min_severity: emailMinSeverity,
       }
       if (fbPassword.trim()) payload.fritzbox_password = fbPassword
       if (anthropicApiKey.trim()) payload.anthropic_api_key = anthropicApiKey.trim()
       if (llmApiKey.trim()) payload.llm_api_key = llmApiKey.trim()
       if (telegramBotToken.trim()) payload.telegram_bot_token = telegramBotToken.trim()
+      if (smtpPassword.trim()) payload.smtp_password = smtpPassword
 
       const res = await api.completeWizard(payload)
       setAppliedVersion(res.config_version)
@@ -1028,19 +1110,146 @@ export function WizardPage() {
               </div>
             )}
 
+            <div className="border-t border-[var(--border-subtle)] pt-4 space-y-4">
+              <KeyValueTable>
+                <KeyValueRow
+                  label="Enable Email (SMTP) Alerts"
+                  hint="Optional. Send severity-filtered security alerts and reports via SMTP."
+                >
+                  <div className="flex items-center gap-3">
+                    <Switch
+                      checked={emailEnabled}
+                      onCheckedChange={setEmailEnabled}
+                      aria-label="Enable Email Alerts"
+                    />
+                    <span className="text-[12.5px] text-[var(--text-secondary)]">
+                      {emailEnabled ? 'Email alerts active' : 'Disabled (can enable anytime in Settings)'}
+                    </span>
+                  </div>
+                </KeyValueRow>
+
+                {emailEnabled && (
+                  <>
+                    <KeyValueRow label="SMTP Host">
+                      <Input
+                        value={smtpHost}
+                        onChange={(e) => setSmtpHost(e.target.value)}
+                        placeholder="smtp.example.com"
+                        className="max-w-xs font-mono"
+                      />
+                    </KeyValueRow>
+                    <KeyValueRow label="SMTP Port &amp; Security">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <Input
+                          type="number"
+                          min={1}
+                          max={65535}
+                          value={smtpPort}
+                          onChange={(e) => setSmtpPort(e.target.value)}
+                          className="w-28 font-mono tabular-nums"
+                        />
+                        <Select
+                          value={smtpSecurity}
+                          onChange={(e) => {
+                            const sec = e.target.value as 'starttls' | 'ssl' | 'none'
+                            setSmtpSecurity(sec)
+                            if (sec === 'ssl') setSmtpPort('465')
+                            else if (sec === 'starttls') setSmtpPort('587')
+                            else if (smtpPort === '465' || smtpPort === '587') setSmtpPort('25')
+                          }}
+                          className="w-44"
+                        >
+                          <option value="starttls">STARTTLS (587)</option>
+                          <option value="ssl">SSL / TLS (465)</option>
+                          <option value="none">Plain / LAN Relay (25)</option>
+                        </Select>
+                      </div>
+                    </KeyValueRow>
+                    {smtpSecurity !== 'none' && (
+                      <KeyValueRow label="Verify TLS Certificate">
+                        <Switch
+                          checked={smtpVerifyTls}
+                          onCheckedChange={setSmtpVerifyTls}
+                          aria-label="Verify SMTP TLS Certificate"
+                        />
+                      </KeyValueRow>
+                    )}
+                    <KeyValueRow label="SMTP Username" hint="Optional for unauthenticated LAN relays.">
+                      <Input
+                        value={smtpUsername}
+                        onChange={(e) => setSmtpUsername(e.target.value)}
+                        placeholder="alerts@example.com"
+                        className="max-w-xs font-mono"
+                      />
+                    </KeyValueRow>
+                    <KeyValueRow label="SMTP Password" hint="Use an App Password for Gmail/iCloud/Outlook.">
+                      <Input
+                        type="password"
+                        value={smtpPassword}
+                        onChange={(e) => setSmtpPassword(e.target.value)}
+                        placeholder="Leave blank if already configured"
+                        className="max-w-xs font-mono"
+                      />
+                    </KeyValueRow>
+                    <KeyValueRow label="Sender Address (From)">
+                      <Input
+                        type="email"
+                        value={emailFrom}
+                        onChange={(e) => setEmailFrom(e.target.value)}
+                        placeholder="alerts@example.com"
+                        className="max-w-xs font-mono"
+                      />
+                    </KeyValueRow>
+                    <KeyValueRow label="Recipients (To)" hint="Comma-separated email addresses.">
+                      <Input
+                        value={emailTo}
+                        onChange={(e) => setEmailTo(e.target.value)}
+                        placeholder="admin@example.com"
+                        className="font-mono"
+                      />
+                    </KeyValueRow>
+                    <KeyValueRow label="Minimum Severity">
+                      <Select
+                        value={emailMinSeverity}
+                        onChange={(e) =>
+                          setEmailMinSeverity(e.target.value as 'INFO' | 'WARNING' | 'CRITICAL')
+                        }
+                        className="w-44"
+                      >
+                        <option value="INFO">INFO (All reports)</option>
+                        <option value="WARNING">WARNING &amp; CRITICAL</option>
+                        <option value="CRITICAL">CRITICAL only</option>
+                      </Select>
+                    </KeyValueRow>
+                  </>
+                )}
+              </KeyValueTable>
+
+              {emailEnabled && (
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button onClick={handleTestEmail} disabled={emailBusy}>
+                    {emailBusy ? 'Sending Test Email...' : 'Send Test Email'}
+                  </Button>
+                  {emailStatus && (
+                    <Badge tone={emailStatus.ok ? 'ok' : 'warn'}>{emailStatus.message}</Badge>
+                  )}
+                </div>
+              )}
+            </div>
+
             <div className="flex justify-between pt-2">
               <Button onClick={() => setStep(3)}>
                 <ArrowLeft className="h-3.5 w-3.5" />
                 Back
               </Button>
               <div className="flex gap-2">
-                {!telegramEnabled && (
+                {!telegramEnabled && !emailEnabled && (
                   <Button variant="primary" onClick={() => setStep(5)}>
                     Skip (Web UI Only)
                     <ArrowRight className="h-3.5 w-3.5" />
                   </Button>
                 )}
-                {telegramEnabled && (
+                {(telegramEnabled || emailEnabled) && (
                   <Button variant="primary" onClick={() => setStep(5)}>
                     Next: Review &amp; Apply
                     <ArrowRight className="h-3.5 w-3.5" />
@@ -1076,7 +1285,14 @@ export function WizardPage() {
               </KeyValueRow>
               <KeyValueRow label="Report Language">{aiLanguage}</KeyValueRow>
               <KeyValueRow label="Notifications">
-                {telegramEnabled ? `Telegram (${telegramChatId || 'configured'})` : 'Web UI only'}
+                {!telegramEnabled && !emailEnabled
+                  ? 'Web UI only'
+                  : [
+                      telegramEnabled ? `Telegram (${telegramChatId || 'configured'})` : '',
+                      emailEnabled ? `Email (${emailTo || 'configured'}, >= ${emailMinSeverity})` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' + ')}
               </KeyValueRow>
             </KeyValueTable>
 

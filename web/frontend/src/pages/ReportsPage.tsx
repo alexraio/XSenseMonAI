@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckCheck, CheckCircle2, ShieldAlert, ShieldPlus } from 'lucide-react'
+import { CheckCheck, CheckCircle2, Mail, ShieldAlert, ShieldPlus } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { AppShell } from '@/components/layout/AppShell'
 import { RuleEditorModal } from '@/components/rules/RuleEditorModal'
 import {
@@ -9,10 +9,12 @@ import {
   Button,
   Card,
   DataTableWrapper,
+  Input,
+  ModalDialog,
   Select,
   useToast,
 } from '@/components/ui/Primitives'
-import { api, type SecurityReport, type SuggestedRule } from '@/lib/api'
+import { api, ApiError, type SecurityReport, type SuggestedRule } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 
 function severityTone(severity: string): 'crit' | 'warn' | 'info' {
@@ -25,6 +27,7 @@ function severityTone(severity: string): 'crit' | 'warn' | 'info' {
 export function ReportsPage() {
   const { user } = useAuth()
   const isAdmin = user?.role === 'admin'
+  const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const { pushToast } = useToast()
   const queryClient = useQueryClient()
@@ -33,6 +36,8 @@ export function ReportsPage() {
   const [unreadOnly, setUnreadOnly] = useState(searchParams.get('unread') === 'true')
   const [selected, setSelected] = useState<SecurityReport | null>(null)
   const [reviewSuggestion, setReviewSuggestion] = useState<SuggestedRule | null>(null)
+  const [emailModalOpen, setEmailModalOpen] = useState(false)
+  const [emailRecipients, setEmailRecipients] = useState('')
 
   const { data, isLoading } = useQuery({
     queryKey: ['reports-list', severityFilter, unreadOnly],
@@ -100,6 +105,23 @@ export function ReportsPage() {
       pushToast(err instanceof Error ? err.message : 'Failed to apply rule', 'error')
     },
   })
+
+  const sendEmailMut = useMutation({
+    mutationFn: ({ reportId, recipients }: { reportId: string; recipients: string }) =>
+      api.sendReportEmail(reportId, recipients),
+    onSuccess: (res) => {
+      setEmailModalOpen(false)
+      pushToast(res.message, 'ok')
+    },
+    onError: (err) => {
+      pushToast(err instanceof ApiError ? err.message : 'Failed to send report email', 'error')
+    },
+  })
+
+  const openEmailModal = () => {
+    setEmailRecipients(data?.email_default_recipients || user?.email || '')
+    setEmailModalOpen(true)
+  }
 
   const activeReport =
     (data?.reports || []).find((r) => r.id === selected?.id) ?? selected
@@ -228,14 +250,22 @@ export function ReportsPage() {
                     </div>
                     <h2 className="mt-2 text-[16px] font-semibold">{activeReport.title}</h2>
                   </div>
-                  <Button
-                    size="sm"
-                    onClick={() =>
-                      markRead.mutate({ id: activeReport.id, is_read: !activeReport.is_read })
-                    }
-                  >
-                    {activeReport.is_read ? 'Mark Unread' : 'Mark Read'}
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {isAdmin && (
+                      <Button size="sm" onClick={openEmailModal}>
+                        <Mail className="h-3.5 w-3.5" />
+                        Send via Email
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      onClick={() =>
+                        markRead.mutate({ id: activeReport.id, is_read: !activeReport.is_read })
+                      }
+                    >
+                      {activeReport.is_read ? 'Mark Unread' : 'Mark Read'}
+                    </Button>
+                  </div>
                 </div>
 
                 <div>
@@ -371,6 +401,80 @@ export function ReportsPage() {
           </div>
         </div>
       </div>
+
+      {activeReport && (
+        <ModalDialog
+          open={emailModalOpen}
+          onOpenChange={setEmailModalOpen}
+          title="Send Security Report via Email"
+          description="Deliver a formatted HTML + plain-text copy of this report using your configured SMTP relay."
+        >
+          {!data?.email_configured ? (
+            <div className="space-y-4">
+              <div className="rounded-[4px] border border-[var(--status-warn)]/40 bg-[var(--status-warn-soft)] px-3.5 py-2.5 text-[12.5px] text-[var(--status-warn)]">
+                SMTP transport is not configured yet. Configure your SMTP host and sender address in Settings &rarr; Notifications first.
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button type="button" onClick={() => setEmailModalOpen(false)}>
+                  Close
+                </Button>
+                <Button
+                  type="button"
+                  variant="primary"
+                  onClick={() => {
+                    setEmailModalOpen(false)
+                    navigate('/settings')
+                  }}
+                >
+                  Open Settings
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                sendEmailMut.mutate({
+                  reportId: activeReport.id,
+                  recipients: emailRecipients.trim(),
+                })
+              }}
+              className="space-y-4"
+            >
+              <div className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-surface-alt)] px-3 py-2 text-[12.5px]">
+                <div className="flex items-center gap-2">
+                  <Badge tone={severityTone(activeReport.severity)}>{activeReport.severity}</Badge>
+                  <span className="font-medium text-[var(--text-primary)]">{activeReport.title}</span>
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="report-email-recipients"
+                  className="block text-[12px] font-medium text-[var(--text-secondary)]"
+                >
+                  Recipients (comma-separated)
+                </label>
+                <Input
+                  id="report-email-recipients"
+                  value={emailRecipients}
+                  onChange={(e) => setEmailRecipients(e.target.value)}
+                  placeholder="admin@example.com, soc@example.com"
+                  className="font-mono"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button type="button" onClick={() => setEmailModalOpen(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" variant="primary" disabled={sendEmailMut.isPending}>
+                  <Mail className="h-3.5 w-3.5" />
+                  {sendEmailMut.isPending ? 'Sending...' : 'Send Email'}
+                </Button>
+              </div>
+            </form>
+          )}
+        </ModalDialog>
+      )}
 
       {activeReport && (
         <RuleEditorModal

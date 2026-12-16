@@ -220,6 +220,7 @@ export interface DashboardOverview {
   llm_provider: string
   llm_model: string
   telegram_enabled: boolean
+  email_enabled?: boolean
   config_version: number
   services: ServiceStatusItem[]
   loki_ready: boolean
@@ -450,6 +451,21 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ bot_token, chat_id }),
     }),
+  testEmail: (body: {
+    smtp_host: string
+    smtp_port: number
+    smtp_security: string
+    smtp_username: string
+    smtp_password: string
+    smtp_verify_tls: boolean
+    email_from: string
+    email_to: string
+    email_subject_prefix?: string
+  }) =>
+    request<{ ok: boolean; message: string }>('/api/discovery/email/test', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   discoverPfSenseSyslog: (body: {
     lookback_minutes?: number
     check_upstream_fritzbox?: boolean
@@ -497,10 +513,22 @@ export const api = {
     if (params.severity) q.set('severity', params.severity)
     if (params.unread_only) q.set('unread_only', 'true')
     if (params.limit) q.set('limit', String(params.limit))
-    return request<{ reports: SecurityReport[]; unread_count: number; total_count: number }>(
-      `/api/reports?${q.toString()}`,
-    )
+    return request<{
+      reports: SecurityReport[]
+      unread_count: number
+      total_count: number
+      email_configured?: boolean
+      email_default_recipients?: string
+    }>(`/api/reports?${q.toString()}`)
   },
+  sendReportEmail: (reportId: string, recipients = '') =>
+    request<{ ok: boolean; recipients: string[]; message: string }>(
+      `/api/reports/${reportId}/email`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ recipients }),
+      },
+    ),
   setReportRead: (id: string, is_read: boolean) =>
     request<{ ok: boolean; unread_count: number }>(`/api/reports/${id}/read`, {
       method: 'PATCH',

@@ -62,7 +62,7 @@ SETTINGS_SPECS: tuple[SettingSpec, ...] = (
     SettingSpec("llm_structured_output", "bool", True, "ai", "LLM_STRUCTURED_OUTPUT"),
     SettingSpec("ai_report_language", "str", "Italian", "ai", "AI_REPORT_LANGUAGE"),
     SettingSpec("enable_geoip", "bool", True, "ai", "ENABLE_GEOIP"),
-    # Notifications (Telegram)
+    # Notifications (Telegram & Email SMTP)
     SettingSpec("telegram_enabled", "bool", False, "notifications", "TELEGRAM_ENABLED"),
     SettingSpec(
         "telegram_bot_token",
@@ -79,6 +79,31 @@ SETTINGS_SPECS: tuple[SettingSpec, ...] = (
         True,
         "notifications",
         "TELEGRAM_ENABLE_RAW_FALLBACK",
+    ),
+    SettingSpec("email_enabled", "bool", False, "notifications", "EMAIL_ENABLED"),
+    SettingSpec("smtp_host", "str", "", "notifications", "SMTP_HOST"),
+    SettingSpec("smtp_port", "int", 587, "notifications", "SMTP_PORT"),
+    SettingSpec("smtp_security", "str", "starttls", "notifications", "SMTP_SECURITY"),
+    SettingSpec("smtp_username", "str", "", "notifications", "SMTP_USERNAME"),
+    SettingSpec(
+        "smtp_password",
+        "str",
+        "",
+        "notifications",
+        "SMTP_PASSWORD",
+        is_secret=True,
+    ),
+    SettingSpec("smtp_verify_tls", "bool", True, "notifications", "SMTP_VERIFY_TLS"),
+    SettingSpec("email_from", "str", "", "notifications", "EMAIL_FROM"),
+    SettingSpec("email_to", "str", "", "notifications", "EMAIL_TO"),
+    SettingSpec("email_subject_prefix", "str", "", "notifications", "EMAIL_SUBJECT_PREFIX"),
+    SettingSpec("email_min_severity", "str", "WARNING", "notifications", "EMAIL_MIN_SEVERITY"),
+    SettingSpec(
+        "email_enable_raw_fallback",
+        "bool",
+        True,
+        "notifications",
+        "EMAIL_ENABLE_RAW_FALLBACK",
     ),
     # Detection & Lifecycle
     SettingSpec("analysis_interval_minutes", "int", 15, "detection", "ANALYSIS_INTERVAL_MINUTES"),
@@ -208,6 +233,7 @@ _PLACEHOLDER_SECRETS = {
     "replace-with-random-bearer-token",
     "replace-with-random-fritzbox-token",
     "replace-with-fritzbox-user-password",
+    "replace-with-smtp-password",
 }
 
 
@@ -266,6 +292,27 @@ def validate_settings_updates(updates: Mapping[str, Any]) -> dict[str, Any]:
             coerced = max(256, int(coerced))
         if key == "llm_timeout_seconds":
             coerced = max(5.0, float(coerced))
+        if key == "smtp_security":
+            coerced = str(coerced).strip().lower() or "starttls"
+            if coerced not in {"starttls", "ssl", "none"}:
+                raise ValueError("smtp_security must be 'starttls', 'ssl', or 'none'")
+        if key == "smtp_port":
+            port_val = int(coerced)
+            if port_val < 1 or port_val > 65535:
+                raise ValueError("smtp_port must be between 1 and 65535")
+            coerced = port_val
+        if key == "email_min_severity":
+            coerced = str(coerced).strip().upper() or "WARNING"
+            if coerced not in {"INFO", "WARNING", "CRITICAL"}:
+                raise ValueError("email_min_severity must be 'INFO', 'WARNING', or 'CRITICAL'")
+        if key in {
+            "smtp_host",
+            "smtp_username",
+            "email_from",
+            "email_to",
+            "email_subject_prefix",
+        } and ("\r" in str(coerced) or "\n" in str(coerced)):
+            raise ValueError(f"{key} must not contain newline characters")
 
         cleaned[key] = coerced
     return cleaned
@@ -306,6 +353,13 @@ def extract_legacy_env_from_mapping(env_map: Mapping[str, str | None]) -> dict[s
     if extracted.get("telegram_bot_token") and extracted.get("telegram_chat_id"):
         extracted["telegram_enabled"] = True
 
+    if (
+        "EMAIL_ENABLED" not in env_map
+        and extracted.get("smtp_host")
+        and extracted.get("email_to")
+    ):
+        extracted["email_enabled"] = True
+
     return extracted
 
 
@@ -316,6 +370,8 @@ def has_meaningful_legacy_env(extracted: Mapping[str, Any]) -> bool:
         "llm_api_key",
         "llm_base_url",
         "telegram_bot_token",
+        "smtp_host",
+        "smtp_password",
         "fritzbox_password",
         "pfsense_interface_context",
         "pfsense_gateway_ips",

@@ -16,6 +16,8 @@ SUPPORTED_LLM_PROVIDERS = {"anthropic", "ollama", "openai", "openrouter"}
 SUPPORTED_MONITORING_MODES = {"auto", "onboarding", "steady"}
 SUPPORTED_REASONING_EFFORTS = {"low", "medium", "high", "xhigh", "max"}
 SUPPORTED_ROUTER_SOURCES = {"pfsense", "fritzbox"}
+SUPPORTED_SMTP_SECURITIES = {"starttls", "ssl", "none"}
+SUPPORTED_EMAIL_MIN_SEVERITIES = {"INFO", "WARNING", "CRITICAL"}
 DEFAULT_WAN_INTERFACES = "wan,igb0,em0,vtnet0,pppoe0,ix0,re0,igc0"
 
 
@@ -135,6 +137,22 @@ class AppConfig:
     telegram_chat_id: str = ""
     telegram_enable_raw_fallback: bool = True
 
+    # Email (SMTP) notification settings
+    email_enabled: bool = False
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_security: str = "starttls"
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_verify_tls: bool = True
+    email_from: str = ""
+    email_to: str = ""
+    email_subject_prefix: str = ""
+    email_min_severity: str = "WARNING"
+    email_enable_raw_fallback: bool = True
+    web_public_host: str = ""
+    web_https_enabled: bool = True
+
     # Loki connection
     loki_url: str = "http://loki:3100"
 
@@ -222,6 +240,24 @@ class AppConfig:
             )
         object.__setattr__(self, "llm_reasoning_effort", effort)
 
+        smtp_security = (self.smtp_security or "starttls").strip().lower()
+        if smtp_security not in SUPPORTED_SMTP_SECURITIES:
+            raise ValueError(
+                f"Unsupported SMTP_SECURITY '{smtp_security}'. Must be one of: {sorted(SUPPORTED_SMTP_SECURITIES)}"
+            )
+        object.__setattr__(self, "smtp_security", smtp_security)
+
+        if self.smtp_port < 1 or self.smtp_port > 65535:
+            raise ValueError(f"Unsupported SMTP_PORT '{self.smtp_port}'. Must be between 1 and 65535")
+
+        email_min_severity = (self.email_min_severity or "WARNING").strip().upper()
+        if email_min_severity not in SUPPORTED_EMAIL_MIN_SEVERITIES:
+            raise ValueError(
+                f"Unsupported EMAIL_MIN_SEVERITY '{email_min_severity}'. "
+                f"Must be one of: {sorted(SUPPORTED_EMAIL_MIN_SEVERITIES)}"
+            )
+        object.__setattr__(self, "email_min_severity", email_min_severity)
+
         if provider == "anthropic":
             effective_key = (self.anthropic_api_key or self.llm_api_key).strip()
             base_url = normalize_anthropic_base_url(self.anthropic_base_url or self.llm_base_url)
@@ -261,6 +297,26 @@ class AppConfig:
             "yes",
         }
         raw_fallback = os.getenv("TELEGRAM_ENABLE_RAW_FALLBACK", "true").lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+        email_enabled = os.getenv("EMAIL_ENABLED", "false").lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+        smtp_verify_tls = os.getenv("SMTP_VERIFY_TLS", "true").lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+        email_raw_fallback = os.getenv("EMAIL_ENABLE_RAW_FALLBACK", "true").lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+        web_https_enabled = os.getenv("WEB_HTTPS_ENABLED", "true").lower() in {
             "1",
             "true",
             "yes",
@@ -370,6 +426,21 @@ class AppConfig:
             telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
             telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip(),
             telegram_enable_raw_fallback=raw_fallback,
+            email_enabled=email_enabled,
+            smtp_host=os.getenv("SMTP_HOST", "").strip(),
+            smtp_port=int(os.getenv("SMTP_PORT", "587")),
+            smtp_security=os.getenv("SMTP_SECURITY", "starttls").strip().lower() or "starttls",
+            smtp_username=os.getenv("SMTP_USERNAME", "").strip(),
+            smtp_password=os.getenv("SMTP_PASSWORD", "").strip(),
+            smtp_verify_tls=smtp_verify_tls,
+            email_from=os.getenv("EMAIL_FROM", "").strip(),
+            email_to=os.getenv("EMAIL_TO", "").strip(),
+            email_subject_prefix=os.getenv("EMAIL_SUBJECT_PREFIX", "").strip(),
+            email_min_severity=os.getenv("EMAIL_MIN_SEVERITY", "WARNING").strip().upper()
+            or "WARNING",
+            email_enable_raw_fallback=email_raw_fallback,
+            web_public_host=os.getenv("WEB_PUBLIC_HOST", "").strip(),
+            web_https_enabled=web_https_enabled,
             loki_url=os.getenv(
                 "LOKI_INTERNAL_URL", os.getenv("LOKI_URL", "http://localhost:3100")
             ).rstrip("/"),
@@ -482,6 +553,24 @@ class AppConfig:
             telegram_bot_token=str(settings.get("telegram_bot_token") or "").strip(),
             telegram_chat_id=str(settings.get("telegram_chat_id") or "").strip(),
             telegram_enable_raw_fallback=bool(settings.get("telegram_enable_raw_fallback", True)),
+            email_enabled=bool(settings.get("email_enabled", False)),
+            smtp_host=str(settings.get("smtp_host") or "").strip(),
+            smtp_port=int(settings.get("smtp_port") or 587),
+            smtp_security=str(settings.get("smtp_security") or "starttls").strip().lower()
+            or "starttls",
+            smtp_username=str(settings.get("smtp_username") or "").strip(),
+            smtp_password=str(settings.get("smtp_password") or "").strip(),
+            smtp_verify_tls=bool(settings.get("smtp_verify_tls", True)),
+            email_from=str(settings.get("email_from") or "").strip(),
+            email_to=str(settings.get("email_to") or "").strip(),
+            email_subject_prefix=str(settings.get("email_subject_prefix") or "").strip(),
+            email_min_severity=str(settings.get("email_min_severity") or "WARNING")
+            .strip()
+            .upper()
+            or "WARNING",
+            email_enable_raw_fallback=bool(settings.get("email_enable_raw_fallback", True)),
+            web_public_host=str(settings.get("web_public_host") or "").strip(),
+            web_https_enabled=bool(settings.get("web_https_enabled", True)),
             loki_url=loki_url,
             analysis_interval_minutes=max(
                 1, int(settings.get("analysis_interval_minutes") or 15)

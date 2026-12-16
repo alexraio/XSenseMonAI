@@ -28,7 +28,7 @@ from .known_fritzbox_rules import KnownFritzBoxRule, build_fritzbox_rule_suggest
 from .log_redaction import configure_logging
 from .loki_client import LokiClient
 from .models import ActiveMonitoringMode, FilterEvaluationResult
-from .notifier import TelegramNotifier
+from .notifier import NotificationChannel, NotificationDispatcher, TelegramNotifier
 from .scheduler import SchedulerState, plan_analysis_windows
 
 configure_logging()
@@ -143,7 +143,7 @@ def run_analysis_cycle(
     loki: LokiClient,
     filter_engine: ZeroTokenFilterEngine | FritzBoxFilterEngine,
     analyst: AnthropicSOCAnalyst,
-    notifier: TelegramNotifier,
+    notifier: TelegramNotifier | NotificationDispatcher | NotificationChannel,
     lookback_minutes: int | None = None,
     dry_run: bool = False,
     active_mode: ActiveMonitoringMode | None = None,
@@ -189,7 +189,7 @@ def run_analysis_window(
     loki: LokiClient,
     filter_engine: ZeroTokenFilterEngine | FritzBoxFilterEngine,
     analyst: AnthropicSOCAnalyst,
-    notifier: TelegramNotifier,
+    notifier: TelegramNotifier | NotificationDispatcher | NotificationChannel,
     window_start: datetime,
     window_end: datetime,
     dry_run: bool = False,
@@ -352,7 +352,7 @@ def run_scheduled_windows(
     loki: LokiClient,
     filter_engine: ZeroTokenFilterEngine | FritzBoxFilterEngine,
     analyst: AnthropicSOCAnalyst,
-    notifier: TelegramNotifier,
+    notifier: TelegramNotifier | NotificationDispatcher | NotificationChannel,
     state: SchedulerState,
     should_stop: Callable[[], bool] = lambda: False,
     dry_run: bool = False,
@@ -520,12 +520,13 @@ def main() -> int:
 
     def _build_runtime_components(
         cfg: AppConfig,
-    ) -> tuple[LokiClient, ZeroTokenFilterEngine | FritzBoxFilterEngine, AnthropicSOCAnalyst, TelegramNotifier]:
+    ) -> tuple[LokiClient, ZeroTokenFilterEngine | FritzBoxFilterEngine, AnthropicSOCAnalyst, NotificationDispatcher]:
         configure_logging(
             secrets=[
                 cfg.telegram_bot_token,
                 cfg.llm_api_key,
                 cfg.anthropic_api_key,
+                cfg.smtp_password,
             ]
         )
         lk = LokiClient(base_url=cfg.loki_url)
@@ -535,7 +536,7 @@ def main() -> int:
             else ZeroTokenFilterEngine(config=cfg)
         )
         an = AnthropicSOCAnalyst(config=cfg)
-        nt = TelegramNotifier(config=cfg)
+        nt = NotificationDispatcher.from_config(cfg)
         return lk, fe, an, nt
 
     if runtime_store is not None:
@@ -553,6 +554,7 @@ def main() -> int:
             config.telegram_bot_token,
             config.llm_api_key,
             config.anthropic_api_key,
+            config.smtp_password,
             os.getenv("FRITZBOX_PASSWORD", ""),
             os.getenv("FRITZBOX_INGEST_TOKEN", ""),
             os.getenv("ENDPOINT_INGEST_TOKEN", ""),
