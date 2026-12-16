@@ -10,7 +10,9 @@ tags:
   - hot-reload
   - sqlite
   - autodiscovery
-timestamp: 2026-12-15T15:30:00Z
+  - anonymization
+  - privacy-audit
+timestamp: 2026-12-16T19:50:00Z
 ---
 
 # XSenseMon Web UI & Zero-Docker-Socket Hot-Reload Control Plane
