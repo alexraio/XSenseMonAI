@@ -134,6 +134,9 @@ def get_chat_config(
         "llm_provider": llm_cfg.provider,
         "model": llm_cfg.model,
         "is_custom_llm": llm_cfg.is_custom,
+        "is_cloud_llm": llm_cfg.is_cloud,
+        "anonymize_enabled": bool(raw.get("llm_anonymize_cloud_data", True)),
+        "anonymize_active": llm_cfg.anonymize_active,
         "router_source": router_source,
         "tools": [{"name": t.name, "description": t.description} for t in tools],
         "suggested_prompts": _suggested_prompts_for_router(router_source),
@@ -354,6 +357,7 @@ async def send_chat_message(
                 "session_id": session_id,
                 "session_title": user_msg.get("session_title", existing["title"]),
                 "user_message_id": user_msg["id"],
+                "anonymize_active": llm_cfg.anonymize_active,
             },
         )
 
@@ -386,6 +390,30 @@ async def send_chat_message(
                 elif ev_type == "done":
                     final_text = str(ev.get("content") or "".join(partial_chunks)).strip()
                     traces = ev.get("tool_calls") or tool_traces
+                    pa = ev.get("privacy_audit") or {}
+                    p_status = str(
+                        pa.get("privacy_status")
+                        or (
+                            "anonymized"
+                            if llm_cfg.anonymize_active
+                            else ("unmasked" if llm_cfg.is_cloud else "local")
+                        )
+                    )
+                    anon_summary = str(pa.get("anonymization_summary") or "")
+                    audit_id = store.record_llm_privacy_audit(
+                        source="xsensebot",
+                        actor=str(user["username"]),
+                        llm_provider=llm_cfg.provider,
+                        model_used=str(ev.get("model_used") or llm_cfg.model),
+                        endpoint_host=str(pa.get("endpoint_host") or ""),
+                        is_cloud=bool(pa.get("is_cloud", llm_cfg.is_cloud)),
+                        privacy_status=p_status,
+                        entity_counts=pa.get("entity_counts") or {},
+                        payload_sha256=str(pa.get("payload_sha256") or ""),
+                        sanitized_payload=str(pa.get("sanitized_payload") or ""),
+                        reference_id=session_id,
+                        retention_days=int(raw.get("privacy_audit_retention_days") or 90),
+                    )
                     saved_msg = store.append_chat_message(
                         session_id,
                         user["id"],
@@ -393,6 +421,9 @@ async def send_chat_message(
                         content=final_text or "No response content returned by the model.",
                         tool_calls=traces,
                         model_used=str(ev.get("model_used") or llm_cfg.model),
+                        privacy_status=p_status,
+                        anonymization_summary=anon_summary,
+                        privacy_audit_id=audit_id,
                     )
                     saved_final = True
                     yield _sse_frame(

@@ -79,3 +79,72 @@ export const SMTP_PRESETS: readonly SmtpPreset[] = [
   },
 ]
 
+function isLocalIpv4(host: string): boolean {
+  const parts = host.split('.')
+  if (parts.length !== 4) return false
+  const octets = parts.map((p) => (/^\d+$/.test(p) ? Number(p) : -1))
+  if (octets.some((n) => n < 0 || n > 255)) return false
+  const [a, b] = octets
+  if (a === 10 || a === 127 || a === 0) return true
+  if (a === 192 && b === 168) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 169 && b === 254) return true
+  if (a === 100 && b >= 64 && b <= 127) return true
+  return false
+}
+
+function isLocalIpv6(host: string): boolean {
+  const low = host.toLowerCase()
+  if (low === '::1' || low === '::') return true
+  if (low.startsWith('fc') || low.startsWith('fd')) return true
+  if (
+    low.startsWith('fe8') ||
+    low.startsWith('fe9') ||
+    low.startsWith('fea') ||
+    low.startsWith('feb')
+  ) {
+    return true
+  }
+  return false
+}
+
+export function isCloudLlmEndpoint(provider: string, baseUrl: string): boolean {
+  const normProv = (provider || 'anthropic').trim().toLowerCase()
+  const raw = (baseUrl || '').trim()
+  if (!raw) {
+    return normProv !== 'ollama'
+  }
+  const withScheme = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`
+  let host = ''
+  try {
+    host = new URL(withScheme).hostname.trim().toLowerCase()
+  } catch {
+    return true
+  }
+  if (!host) return true
+  if (host.startsWith('[') && host.endsWith(']')) {
+    host = host.slice(1, -1)
+  }
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host === '0.0.0.0' ||
+    host === 'host.docker.internal'
+  ) {
+    return false
+  }
+  if (
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.lan') ||
+    host.endsWith('.home.arpa')
+  ) {
+    return false
+  }
+  if (isLocalIpv4(host) || isLocalIpv6(host)) {
+    return false
+  }
+  return true
+}
+

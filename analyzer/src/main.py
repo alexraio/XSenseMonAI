@@ -9,6 +9,7 @@ import os
 import signal
 import sys
 import time
+import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from enum import Enum
@@ -320,7 +321,30 @@ def run_analysis_window(
         loki.push_ai_report(report, router_source=evaluation.router_source)
         if runtime_store is not None:
             try:
+                report_id = uuid.uuid4().hex[:16]
+                privacy_audit_id = ""
+                audit_meta = getattr(analyst, "last_privacy_audit", None)
+                if isinstance(audit_meta, dict) and hasattr(
+                    runtime_store, "record_llm_privacy_audit"
+                ):
+                    privacy_audit_id = runtime_store.record_llm_privacy_audit(
+                        source=str(audit_meta.get("source") or "analyzer"),
+                        actor=str(audit_meta.get("actor") or "system"),
+                        llm_provider=str(audit_meta.get("llm_provider") or config.llm_provider),
+                        model_used=str(
+                            report.model_used or audit_meta.get("model_used") or config.llm_model
+                        ),
+                        endpoint_host=str(audit_meta.get("endpoint_host") or ""),
+                        is_cloud=bool(audit_meta.get("is_cloud", config.is_cloud_llm)),
+                        privacy_status=str(audit_meta.get("privacy_status") or "local"),
+                        entity_counts=audit_meta.get("entity_counts") or {},
+                        payload_sha256=str(audit_meta.get("payload_sha256") or ""),
+                        sanitized_payload=str(audit_meta.get("sanitized_payload") or ""),
+                        reference_id=report_id,
+                        retention_days=config.privacy_audit_retention_days,
+                    )
                 runtime_store.insert_ai_report(
+                    report_id=report_id,
                     severity=report.severity,
                     title=report.title,
                     executive_summary=report.executive_summary,
@@ -334,6 +358,8 @@ def run_analysis_window(
                     model_used=report.model_used or config.llm_model,
                     input_tokens=report.input_tokens,
                     output_tokens=report.output_tokens,
+                    anonymized=report.anonymized,
+                    privacy_audit_id=privacy_audit_id,
                     window_start=window_start.astimezone(UTC).isoformat(),
                     window_end=window_end.astimezone(UTC).isoformat(),
                 )

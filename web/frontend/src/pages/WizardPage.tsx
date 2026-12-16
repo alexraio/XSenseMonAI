@@ -8,6 +8,7 @@ import {
   RefreshCw,
   Send,
   Shield,
+  ShieldCheck,
   Sparkles,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -33,7 +34,7 @@ import {
   type ServiceStatusItem,
 } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
-import { getReportLanguageOptions } from '@/lib/constants'
+import { getReportLanguageOptions, isCloudLlmEndpoint } from '@/lib/constants'
 
 const STEPS = [
   { id: 1, label: 'Welcome & Host' },
@@ -87,6 +88,7 @@ export function WizardPage() {
   const [llmMaxTokens, setLlmMaxTokens] = useState('2500')
   const [llmReasoningEffort, setLlmReasoningEffort] = useState('')
   const [aiLanguage, setAiLanguage] = useState('Italian')
+  const [anonymizeCloudData, setAnonymizeCloudData] = useState(true)
   const [localEndpoints, setLocalEndpoints] = useState<LocalLlmEndpoint[]>([])
   const [scanningLocalLlm, setScanningLocalLlm] = useState(false)
   const [llmTestResult, setLlmTestResult] = useState<{
@@ -155,6 +157,7 @@ export function WizardPage() {
         if (s.llm_max_tokens) setLlmMaxTokens(String(s.llm_max_tokens))
         if (typeof s.llm_reasoning_effort === 'string') setLlmReasoningEffort(s.llm_reasoning_effort)
         if (typeof s.ai_report_language === 'string' && s.ai_report_language) setAiLanguage(s.ai_report_language)
+        if (typeof s.llm_anonymize_cloud_data === 'boolean') setAnonymizeCloudData(s.llm_anonymize_cloud_data)
         if (typeof s.telegram_enabled === 'boolean') setTelegramEnabled(s.telegram_enabled)
         if (typeof s.telegram_chat_id === 'string') setTelegramChatId(s.telegram_chat_id)
         if (typeof s.email_enabled === 'boolean') setEmailEnabled(s.email_enabled)
@@ -229,6 +232,7 @@ export function WizardPage() {
         if (s.llm_max_tokens) setLlmMaxTokens(String(s.llm_max_tokens))
         if (typeof s.llm_reasoning_effort === 'string') setLlmReasoningEffort(s.llm_reasoning_effort)
         if (typeof s.ai_report_language === 'string' && s.ai_report_language) setAiLanguage(s.ai_report_language)
+        if (typeof s.llm_anonymize_cloud_data === 'boolean') setAnonymizeCloudData(s.llm_anonymize_cloud_data)
         if (typeof s.telegram_enabled === 'boolean') setTelegramEnabled(s.telegram_enabled)
         if (typeof s.telegram_chat_id === 'string') setTelegramChatId(s.telegram_chat_id)
         if (typeof s.email_enabled === 'boolean') setEmailEnabled(s.email_enabled)
@@ -433,6 +437,7 @@ export function WizardPage() {
         llm_max_tokens: Number(llmMaxTokens) || 2500,
         llm_reasoning_effort: llmReasoningEffort,
         ai_report_language: aiLanguage.trim() || 'Italian',
+        llm_anonymize_cloud_data: anonymizeCloudData,
         telegram_enabled: telegramEnabled,
         telegram_chat_id: telegramEnabled ? telegramChatId.trim() : '',
         email_enabled: emailEnabled,
@@ -1008,6 +1013,35 @@ export function WizardPage() {
                     </option>
                   ))}
                 </Select>
+              </KeyValueRow>
+
+              <KeyValueRow
+                label="Anonymize Data (Cloud Models)"
+                hint="Masks local IPs, CIDRs, own WAN IP, hostnames, MACs, WWNs, emails, and local usernames before sending data to cloud LLMs and restores real values locally."
+              >
+                {(() => {
+                  const baseUrl = llmProvider === 'anthropic' ? anthropicBaseUrl : llmBaseUrl
+                  const isCloud = isCloudLlmEndpoint(llmProvider, baseUrl)
+                  return (
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <Switch
+                        aria-label="Anonymize Data (Cloud Models)"
+                        checked={anonymizeCloudData}
+                        onCheckedChange={setAnonymizeCloudData}
+                      />
+                      {!anonymizeCloudData ? (
+                        <Badge tone="neutral">Disabled</Badge>
+                      ) : isCloud ? (
+                        <Badge tone="ok">
+                          <ShieldCheck className="h-3 w-3" />
+                          Active (Cloud)
+                        </Badge>
+                      ) : (
+                        <Badge tone="neutral">Bypassed (Local LLM)</Badge>
+                      )}
+                    </div>
+                  )
+                })()}
               </KeyValueRow>
             </KeyValueTable>
 

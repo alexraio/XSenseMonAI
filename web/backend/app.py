@@ -12,7 +12,17 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from runtime_store import RuntimeStore, render_vector_runtime_config
 
-from .routers import auth, chat, dashboard, discovery, network, reports, rules, settings
+from .routers import (
+    auth,
+    chat,
+    dashboard,
+    discovery,
+    network,
+    privacy_audit,
+    reports,
+    rules,
+    settings,
+)
 from .tls import ensure_tls_certificate
 
 
@@ -113,6 +123,7 @@ def create_app(
     app.include_router(rules.router)
     app.include_router(network.router)
     app.include_router(chat.router)
+    app.include_router(privacy_audit.router)
 
     assets_dir = resolved_static / "assets"
     if assets_dir.is_dir():

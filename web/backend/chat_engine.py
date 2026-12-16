@@ -3,15 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import time
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
+from src.anonymizer import (
+    ANONYMIZATION_SYSTEM_PROMPT_NOTE,
+    AnonymizationSession,
+    StreamingDeanonymizer,
+)
 from src.config import (
+    is_cloud_llm_endpoint,
     is_local_endpoint,
     normalize_anthropic_base_url,
     normalize_openai_base_url,
@@ -36,6 +44,8 @@ class ChatLlmConfig:
     timeout_seconds: float
     max_tokens: int
     is_custom: bool = False
+    is_cloud: bool = False
+    anonymize_active: bool = False
 
 
 def resolve_chat_llm_config(raw_settings: dict[str, Any]) -> ChatLlmConfig:
@@ -43,6 +53,7 @@ def resolve_chat_llm_config(raw_settings: dict[str, Any]) -> ChatLlmConfig:
     use_custom = bool(raw_settings.get("chat_use_custom_llm", False))
     timeout_s = max(10.0, float(raw_settings.get("llm_timeout_seconds") or 90.0))
     max_tokens = min(8192, max(2048, int(raw_settings.get("llm_max_tokens") or 2500)))
+    anon_enabled = bool(raw_settings.get("llm_anonymize_cloud_data", True))
 
     if use_custom:
         provider = str(raw_settings.get("chat_llm_provider") or "anthropic").strip().lower()
@@ -57,6 +68,7 @@ def resolve_chat_llm_config(raw_settings: dict[str, Any]) -> ChatLlmConfig:
                 model = str(raw_settings.get("anthropic_model") or "MiniMax-M2.5").strip()
         else:
             base_url = normalize_openai_base_url(raw_url, provider=provider)
+        is_cloud = is_cloud_llm_endpoint(provider, base_url)
         return ChatLlmConfig(
             provider=provider,
             base_url=base_url,
@@ -65,6 +77,8 @@ def resolve_chat_llm_config(raw_settings: dict[str, Any]) -> ChatLlmConfig:
             timeout_seconds=timeout_s,
             max_tokens=max_tokens,
             is_custom=True,
+            is_cloud=is_cloud,
+            anonymize_active=bool(anon_enabled and is_cloud),
         )
 
     provider = str(raw_settings.get("llm_provider") or "anthropic").strip().lower()
@@ -90,6 +104,7 @@ def resolve_chat_llm_config(raw_settings: dict[str, Any]) -> ChatLlmConfig:
         model = str(raw_settings.get("llm_model") or "").strip()
         base_url = normalize_openai_base_url(raw_url, provider=provider)
 
+    is_cloud = is_cloud_llm_endpoint(provider, base_url)
     return ChatLlmConfig(
         provider=provider,
         base_url=base_url,
@@ -98,6 +113,8 @@ def resolve_chat_llm_config(raw_settings: dict[str, Any]) -> ChatLlmConfig:
         timeout_seconds=timeout_s,
         max_tokens=max_tokens,
         is_custom=False,
+        is_cloud=is_cloud,
+        anonymize_active=bool(anon_enabled and is_cloud),
     )
 
 
@@ -178,13 +195,15 @@ class ThinkTagStripper:
 def build_chat_system_prompt(
     raw_settings: dict[str, Any],
     tools: list[ToolDefinition],
+    *,
+    anonymize_active: bool = False,
 ) -> str:
     """Build the strictly read-only SOC Assistant system prompt with prompt-injection guards."""
     router_source = str(raw_settings.get("router_source") or "pfsense")
     default_lang = str(raw_settings.get("ai_report_language") or "Italian")
     tool_names = ", ".join(t.name for t in tools)
 
-    return (
+    base_prompt = (
         "You are XSenseBot, the built-in read-only AI Security Operations (SOC) Assistant for XSenseMon.\n"
         "Core Principle: You read firewall logs, endpoint audit telemetry, device inventories, suppression rules, "
         "and stored AI reports, and you CHANGE NOTHING. Never claim to have modified firewall rules, blocked IPs, "
@@ -214,6 +233,9 @@ def build_chat_system_prompt(
         "- Remember pfSense `filterlog` semantics: `direction='in'` means packet ingress into the listed interface "
         "before routing; rely on `sub_type` and `interface_label` as primary direction context."
     )
+    if anonymize_active:
+        return f"{base_prompt}\n\n{ANONYMIZATION_SYSTEM_PROMPT_NOTE}"
+    return base_prompt
 
 
 def format_user_message_with_objects(
@@ -302,7 +324,10 @@ def _format_provider_http_error(status_code: int, body_text: str, cfg: ChatLlmCo
     return f"LLM provider ({cfg.provider} / {cfg.model}) returned HTTP {status_code}: {snippet}"
 
 
-def _build_history_window(history: list[dict[str, Any]]) -> list[dict[str, str]]:
+def _build_history_window(
+    history: list[dict[str, Any]],
+    anon: AnonymizationSession | None = None,
+) -> list[dict[str, str]]:
     """Build bounded (user, assistant) message history for the LLM."""
     filtered = [
         m
@@ -313,8 +338,13 @@ def _build_history_window(history: list[dict[str, Any]]) -> list[dict[str, str]]
     for m in filtered:
         role = str(m["role"])
         content = str(m["content"])
+        if anon is not None:
+            content = anon.anonymize_text(content)
         if role == "user":
-            content = format_user_message_with_objects(content, m.get("attached_objects"))
+            attached = m.get("attached_objects")
+            if anon is not None and attached:
+                attached = anon.anonymize_data(attached)
+            content = format_user_message_with_objects(content, attached)
         out.append({"role": role, "content": content})
     return out
 
@@ -337,10 +367,23 @@ async def stream_chat_turn(
         }
         return
 
+    anon: AnonymizationSession | None = None
+    if llm_cfg.anonymize_active:
+        anon = AnonymizationSession()
+        anon.seed_from_runtime_context(
+            ctx.raw_settings,
+            analyzer_state_dir=ctx.analyzer_state_dir,
+            config_dir=ctx.config_dir,
+        )
+
     router_source = str(ctx.raw_settings.get("router_source") or "pfsense")
     tools = get_available_tools(router_source)
-    system_prompt = build_chat_system_prompt(ctx.raw_settings, tools)
-    conversation = _build_history_window(history)
+    system_prompt = build_chat_system_prompt(
+        ctx.raw_settings,
+        tools,
+        anonymize_active=llm_cfg.anonymize_active,
+    )
+    conversation = _build_history_window(history, anon=anon)
 
     if llm_cfg.provider == "anthropic":
         async for ev in _run_anthropic_loop(
@@ -349,6 +392,7 @@ async def stream_chat_turn(
             tools=tools,
             ctx=ctx,
             cfg=llm_cfg,
+            anon=anon,
         ):
             yield ev
     else:
@@ -358,6 +402,7 @@ async def stream_chat_turn(
             tools=tools,
             ctx=ctx,
             cfg=llm_cfg,
+            anon=anon,
         ):
             yield ev
 
@@ -365,6 +410,29 @@ async def stream_chat_turn(
 # ---------------------------------------------------------------------------
 # Anthropic / MiniMax Streaming Tool Loop (/v1/messages)
 # ---------------------------------------------------------------------------
+
+
+def _build_chat_privacy_audit(
+    cfg: ChatLlmConfig,
+    outbound_messages: list[dict[str, Any]],
+    anon: AnonymizationSession | None,
+) -> dict[str, Any]:
+    """Build privacy audit metadata and sanitized outbound snapshot for one chat turn."""
+    serialized = json.dumps(outbound_messages, indent=2, ensure_ascii=False)
+    payload_sha256 = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+    endpoint_host = (urlparse(cfg.base_url).hostname or "").strip().lower()
+    privacy_status = (
+        "local" if not cfg.is_cloud else ("anonymized" if anon is not None else "unmasked")
+    )
+    return {
+        "privacy_status": privacy_status,
+        "is_cloud": cfg.is_cloud,
+        "endpoint_host": endpoint_host,
+        "entity_counts": anon.stats() if anon is not None else {},
+        "anonymization_summary": anon.summary_text() if anon is not None else "",
+        "payload_sha256": payload_sha256,
+        "sanitized_payload": serialized if privacy_status == "anonymized" else "",
+    }
 
 
 def _to_anthropic_tools(tools: list[ToolDefinition]) -> list[dict[str, Any]]:
@@ -385,6 +453,7 @@ async def _run_anthropic_loop(
     tools: list[ToolDefinition],
     ctx: ChatToolContext,
     cfg: ChatLlmConfig,
+    anon: AnonymizationSession | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     endpoint = f"{cfg.base_url.rstrip('/')}/v1/messages"
     headers = {
@@ -417,7 +486,8 @@ async def _run_anthropic_loop(
 
             blocks_by_index: dict[int, dict[str, Any]] = {}
             stop_reason: str | None = None
-            round_text: list[str] = []
+            round_text_llm: list[str] = []
+            deanon = StreamingDeanonymizer(anon) if anon is not None else None
             need_round_sep = bool(accumulated_text) and not "".join(accumulated_text).endswith(
                 ("\n", " ")
             )
@@ -454,13 +524,17 @@ async def _run_anthropic_loop(
                                 blocks_by_index[idx] = {"type": "text", "text": str(cb.get("text") or "")}
                                 if cb.get("text"):
                                     text_chunk = str(cb["text"])
-                                    if need_round_sep:
-                                        accumulated_text.append("\n\n")
-                                        yield {"type": "delta", "text": "\n\n"}
-                                        need_round_sep = False
-                                    round_text.append(text_chunk)
-                                    accumulated_text.append(text_chunk)
-                                    yield {"type": "delta", "text": text_chunk}
+                                    round_text_llm.append(text_chunk)
+                                    out_chunk = (
+                                        deanon.feed(text_chunk) if deanon is not None else text_chunk
+                                    )
+                                    if out_chunk:
+                                        if need_round_sep:
+                                            accumulated_text.append("\n\n")
+                                            yield {"type": "delta", "text": "\n\n"}
+                                            need_round_sep = False
+                                        accumulated_text.append(out_chunk)
+                                        yield {"type": "delta", "text": out_chunk}
                             elif cb_type == "tool_use":
                                 blocks_by_index[idx] = {
                                     "type": "tool_use",
@@ -481,14 +555,16 @@ async def _run_anthropic_loop(
                             if d_type == "text_delta" and blk and blk.get("type") == "text":
                                 chunk = str(delta.get("text") or "")
                                 if chunk:
-                                    if need_round_sep:
-                                        accumulated_text.append("\n\n")
-                                        yield {"type": "delta", "text": "\n\n"}
-                                        need_round_sep = False
                                     blk["text"] += chunk
-                                    round_text.append(chunk)
-                                    accumulated_text.append(chunk)
-                                    yield {"type": "delta", "text": chunk}
+                                    round_text_llm.append(chunk)
+                                    out_chunk = deanon.feed(chunk) if deanon is not None else chunk
+                                    if out_chunk:
+                                        if need_round_sep:
+                                            accumulated_text.append("\n\n")
+                                            yield {"type": "delta", "text": "\n\n"}
+                                            need_round_sep = False
+                                        accumulated_text.append(out_chunk)
+                                        yield {"type": "delta", "text": out_chunk}
                             elif d_type == "input_json_delta" and blk and blk.get("type") == "tool_use":
                                 blk["input_raw"] += str(delta.get("partial_json") or "")
 
@@ -507,6 +583,16 @@ async def _run_anthropic_loop(
                             }
                             return
 
+                    if deanon is not None:
+                        rem = deanon.flush()
+                        if rem:
+                            if need_round_sep:
+                                accumulated_text.append("\n\n")
+                                yield {"type": "delta", "text": "\n\n"}
+                                need_round_sep = False
+                            accumulated_text.append(rem)
+                            yield {"type": "delta", "text": rem}
+
             except httpx.HTTPError as exc:
                 yield {
                     "type": "error",
@@ -522,32 +608,48 @@ async def _run_anthropic_loop(
             ]
 
             if not tool_blocks or stop_reason != "tool_use":
+                if anon is not None:
+                    logger.info(
+                        "XSenseBot cloud anonymization summary (provider=%s, model=%s): %s",
+                        cfg.provider,
+                        cfg.model,
+                        anon.summary_text(),
+                    )
                 yield {
                     "type": "done",
                     "content": "".join(accumulated_text).strip(),
                     "tool_calls": all_tool_traces,
                     "model_used": cfg.model,
+                    "privacy_audit": _build_chat_privacy_audit(cfg, messages, anon),
                 }
                 return
 
             if round_idx >= MAX_TOOL_ROUNDS:
-                if not round_text:
+                if not round_text_llm:
                     note = (
                         "\n\n*(Reached maximum tool lookup depth; summarizing findings gathered so far.)*"
                     )
                     accumulated_text.append(note)
                     yield {"type": "delta", "text": note}
+                if anon is not None:
+                    logger.info(
+                        "XSenseBot cloud anonymization summary (provider=%s, model=%s): %s",
+                        cfg.provider,
+                        cfg.model,
+                        anon.summary_text(),
+                    )
                 yield {
                     "type": "done",
                     "content": "".join(accumulated_text).strip(),
                     "tool_calls": all_tool_traces,
                     "model_used": cfg.model,
+                    "privacy_audit": _build_chat_privacy_audit(cfg, messages, anon),
                 }
                 return
 
             assistant_content: list[dict[str, Any]] = []
-            if round_text:
-                assistant_content.append({"type": "text", "text": "".join(round_text)})
+            if round_text_llm:
+                assistant_content.append({"type": "text", "text": "".join(round_text_llm)})
 
             tool_results_content: list[dict[str, Any]] = []
             for tb in tool_blocks:
@@ -562,6 +664,8 @@ async def _run_anthropic_loop(
                 if not isinstance(parsed_args, dict):
                     parsed_args = {}
 
+                llm_args = parsed_args
+                real_args = anon.deanonymize_data(llm_args) if anon is not None else llm_args
                 call_id = str(tb["id"])
                 tool_name = str(tb["name"])
                 assistant_content.append(
@@ -569,7 +673,7 @@ async def _run_anthropic_loop(
                         "type": "tool_use",
                         "id": call_id,
                         "name": tool_name,
-                        "input": parsed_args,
+                        "input": llm_args,
                     }
                 )
 
@@ -577,16 +681,16 @@ async def _run_anthropic_loop(
                     "type": "tool_start",
                     "call_id": call_id,
                     "name": tool_name,
-                    "arguments": parsed_args,
+                    "arguments": real_args,
                 }
                 t0 = time.monotonic()
-                result = await asyncio.to_thread(execute_tool, tool_name, parsed_args, ctx)
+                result = await asyncio.to_thread(execute_tool, tool_name, real_args, ctx)
                 duration_ms = int((time.monotonic() - t0) * 1000)
                 ok, summary = _summarize_tool_result(tool_name, result)
                 trace = {
                     "call_id": call_id,
                     "name": tool_name,
-                    "arguments": parsed_args,
+                    "arguments": real_args,
                     "duration_ms": duration_ms,
                     "ok": ok,
                     "summary": summary,
@@ -594,11 +698,12 @@ async def _run_anthropic_loop(
                 all_tool_traces.append(trace)
                 yield {"type": "tool_done", **trace}
 
+                llm_result = anon.anonymize_data(result) if anon is not None else result
                 tool_results_content.append(
                     {
                         "type": "tool_result",
                         "tool_use_id": call_id,
-                        "content": json.dumps(result, ensure_ascii=False),
+                        "content": json.dumps(llm_result, ensure_ascii=False),
                     }
                 )
 
@@ -644,6 +749,7 @@ async def _run_openai_loop(
     tools: list[ToolDefinition],
     ctx: ChatToolContext,
     cfg: ChatLlmConfig,
+    anon: AnonymizationSession | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     endpoint = f"{cfg.base_url.rstrip('/')}/chat/completions"
     token = cfg.api_key or "ollama"
@@ -677,7 +783,8 @@ async def _run_openai_loop(
             }
 
             stripper = ThinkTagStripper()
-            round_text: list[str] = []
+            deanon = StreamingDeanonymizer(anon) if anon is not None else None
+            round_text_llm: list[str] = []
             tool_acc: dict[int, dict[str, str]] = {}
             finish_reason: str | None = None
             need_round_sep = bool(accumulated_text) and not "".join(accumulated_text).endswith(
@@ -729,13 +836,17 @@ async def _run_openai_loop(
                             if isinstance(content_piece, str) and content_piece:
                                 cleaned = stripper.feed(content_piece)
                                 if cleaned:
-                                    if need_round_sep:
-                                        accumulated_text.append("\n\n")
-                                        yield {"type": "delta", "text": "\n\n"}
-                                        need_round_sep = False
-                                    round_text.append(cleaned)
-                                    accumulated_text.append(cleaned)
-                                    yield {"type": "delta", "text": cleaned}
+                                    round_text_llm.append(cleaned)
+                                    out_chunk = (
+                                        deanon.feed(cleaned) if deanon is not None else cleaned
+                                    )
+                                    if out_chunk:
+                                        if need_round_sep:
+                                            accumulated_text.append("\n\n")
+                                            yield {"type": "delta", "text": "\n\n"}
+                                            need_round_sep = False
+                                        accumulated_text.append(out_chunk)
+                                        yield {"type": "delta", "text": out_chunk}
 
                             for tc in delta.get("tool_calls") or []:
                                 idx = int(tc.get("index", 0))
@@ -753,13 +864,25 @@ async def _run_openai_loop(
 
                         tail = stripper.flush()
                         if tail:
-                            if need_round_sep:
-                                accumulated_text.append("\n\n")
-                                yield {"type": "delta", "text": "\n\n"}
-                                need_round_sep = False
-                            round_text.append(tail)
-                            accumulated_text.append(tail)
-                            yield {"type": "delta", "text": tail}
+                            round_text_llm.append(tail)
+                            out_tail = deanon.feed(tail) if deanon is not None else tail
+                            if out_tail:
+                                if need_round_sep:
+                                    accumulated_text.append("\n\n")
+                                    yield {"type": "delta", "text": "\n\n"}
+                                    need_round_sep = False
+                                accumulated_text.append(out_tail)
+                                yield {"type": "delta", "text": out_tail}
+
+                        if deanon is not None:
+                            deanon_tail = deanon.flush()
+                            if deanon_tail:
+                                if need_round_sep:
+                                    accumulated_text.append("\n\n")
+                                    yield {"type": "delta", "text": "\n\n"}
+                                    need_round_sep = False
+                                accumulated_text.append(deanon_tail)
+                                yield {"type": "delta", "text": deanon_tail}
                     break
 
             except httpx.HTTPError as exc:
@@ -772,26 +895,42 @@ async def _run_openai_loop(
 
             ordered_calls = [tool_acc[i] for i in sorted(tool_acc) if tool_acc[i].get("name")]
             if not ordered_calls:
+                if anon is not None:
+                    logger.info(
+                        "XSenseBot cloud anonymization summary (provider=%s, model=%s): %s",
+                        cfg.provider,
+                        cfg.model,
+                        anon.summary_text(),
+                    )
                 yield {
                     "type": "done",
                     "content": "".join(accumulated_text).strip(),
                     "tool_calls": all_tool_traces,
                     "model_used": cfg.model,
+                    "privacy_audit": _build_chat_privacy_audit(cfg, messages[1:], anon),
                 }
                 return
 
             if round_idx >= MAX_TOOL_ROUNDS:
-                if not round_text:
+                if not round_text_llm:
                     note = (
                         "\n\n*(Reached maximum tool lookup depth; summarizing findings gathered so far.)*"
                     )
                     accumulated_text.append(note)
                     yield {"type": "delta", "text": note}
+                if anon is not None:
+                    logger.info(
+                        "XSenseBot cloud anonymization summary (provider=%s, model=%s): %s",
+                        cfg.provider,
+                        cfg.model,
+                        anon.summary_text(),
+                    )
                 yield {
                     "type": "done",
                     "content": "".join(accumulated_text).strip(),
                     "tool_calls": all_tool_traces,
                     "model_used": cfg.model,
+                    "privacy_audit": _build_chat_privacy_audit(cfg, messages[1:], anon),
                 }
                 return
 
@@ -809,13 +948,16 @@ async def _run_openai_loop(
                 if not isinstance(parsed_args, dict):
                     parsed_args = {}
 
+                llm_args = parsed_args
+                real_args = anon.deanonymize_data(llm_args) if anon is not None else llm_args
+
                 assistant_tool_calls.append(
                     {
                         "id": call_id,
                         "type": "function",
                         "function": {
                             "name": tool_name,
-                            "arguments": json.dumps(parsed_args, ensure_ascii=False),
+                            "arguments": json.dumps(llm_args, ensure_ascii=False),
                         },
                     }
                 )
@@ -824,16 +966,16 @@ async def _run_openai_loop(
                     "type": "tool_start",
                     "call_id": call_id,
                     "name": tool_name,
-                    "arguments": parsed_args,
+                    "arguments": real_args,
                 }
                 t0 = time.monotonic()
-                result = await asyncio.to_thread(execute_tool, tool_name, parsed_args, ctx)
+                result = await asyncio.to_thread(execute_tool, tool_name, real_args, ctx)
                 duration_ms = int((time.monotonic() - t0) * 1000)
                 ok, summary = _summarize_tool_result(tool_name, result)
                 trace = {
                     "call_id": call_id,
                     "name": tool_name,
-                    "arguments": parsed_args,
+                    "arguments": real_args,
                     "duration_ms": duration_ms,
                     "ok": ok,
                     "summary": summary,
@@ -841,17 +983,18 @@ async def _run_openai_loop(
                 all_tool_traces.append(trace)
                 yield {"type": "tool_done", **trace}
 
+                llm_result = anon.anonymize_data(result) if anon is not None else result
                 tool_result_msgs.append(
                     {
                         "role": "tool",
                         "tool_call_id": call_id,
-                        "content": json.dumps(result, ensure_ascii=False),
+                        "content": json.dumps(llm_result, ensure_ascii=False),
                     }
                 )
 
             assistant_msg: dict[str, Any] = {
                 "role": "assistant",
-                "content": "".join(round_text) or None,
+                "content": "".join(round_text_llm) or None,
                 "tool_calls": assistant_tool_calls,
             }
             messages.append(assistant_msg)

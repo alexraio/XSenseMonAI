@@ -74,6 +74,8 @@ export interface SecurityReport {
   model_used: string
   input_tokens: number
   output_tokens: number
+  anonymized?: boolean
+  privacy_audit_id?: string
   is_read: boolean
 }
 
@@ -324,6 +326,9 @@ export interface ChatConfig {
   llm_provider: string
   model: string
   is_custom_llm: boolean
+  is_cloud_llm?: boolean
+  anonymize_enabled?: boolean
+  anonymize_active?: boolean
   router_source: 'pfsense' | 'fritzbox' | string
   tools: ChatToolInfo[]
   suggested_prompts: string[]
@@ -354,7 +359,53 @@ export interface ChatMessage {
   tool_calls: ChatToolCallTrace[]
   attached_objects: ChatObjectRef[]
   model_used: string
+  privacy_status?: 'anonymized' | 'unmasked' | 'local' | ''
+  anonymization_summary?: string
+  privacy_audit_id?: string
   created_at: string
+}
+
+export interface PrivacyAuditItem {
+  id: string
+  timestamp: string
+  source: 'analyzer' | 'xsensebot' | string
+  actor: string
+  llm_provider: string
+  model_used: string
+  endpoint_host: string
+  is_cloud: boolean
+  privacy_status: 'anonymized' | 'unmasked' | 'local' | string
+  entity_counts: Record<string, number>
+  total_masked_entities: number
+  payload_sha256: string
+  has_payload: boolean
+  payload_truncated: boolean
+  payload_note: string
+  reference_id: string
+}
+
+export interface PrivacyAuditDetail extends PrivacyAuditItem {
+  sanitized_payload: string
+}
+
+export interface PrivacyAuditSummary {
+  total_calls: number
+  cloud_calls: number
+  cloud_anonymized: number
+  cloud_unmasked: number
+  local_calls: number
+  cloud_anonymized_pct: number
+  total_entities_masked: number
+  by_source: Record<string, number>
+  by_entity_category: Record<string, number>
+  oldest_timestamp: string | null
+  newest_timestamp: string | null
+}
+
+export interface PrivacyAuditListResponse {
+  retention_days: number
+  summary: PrivacyAuditSummary
+  items: PrivacyAuditItem[]
 }
 
 export interface ChatSessionSummary {
@@ -842,5 +893,36 @@ export const api = {
     if (buffer.trim()) {
       flushFrame(buffer)
     }
+  },
+
+  listPrivacyAudit: (params?: {
+    limit?: number
+    offset?: number
+    source?: string
+    privacy_status?: string
+  }) => {
+    const q = new URLSearchParams()
+    if (params?.limit) q.set('limit', String(params.limit))
+    if (params?.offset) q.set('offset', String(params.offset))
+    if (params?.source) q.set('source', params.source)
+    if (params?.privacy_status) q.set('privacy_status', params.privacy_status)
+    const qs = q.toString()
+    return request<PrivacyAuditListResponse>(`/api/privacy-audit${qs ? `?${qs}` : ''}`)
+  },
+  getPrivacyAuditDetail: (auditId: string) =>
+    request<{ item: PrivacyAuditDetail }>(`/api/privacy-audit/${encodeURIComponent(auditId)}`),
+  prunePrivacyAudit: () =>
+    request<{ ok: boolean; retention_days: number; deleted: number }>('/api/privacy-audit/prune', {
+      method: 'POST',
+    }),
+  getPrivacyAuditExportUrl: (params: {
+    format: 'json' | 'csv'
+    source?: string
+    privacy_status?: string
+  }) => {
+    const q = new URLSearchParams({ format: params.format })
+    if (params.source) q.set('source', params.source)
+    if (params.privacy_status) q.set('privacy_status', params.privacy_status)
+    return `/api/privacy-audit/export?${q.toString()}`
   },
 }

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -21,6 +23,7 @@ except ImportError:  # pragma: no cover
     RateLimitError = Exception  # type: ignore[assignment,misc]
     HAS_ANTHROPIC_SDK = False
 
+from .anonymizer import ANONYMIZATION_SYSTEM_PROMPT_NOTE, AnonymizationSession
 from .config import AppConfig, is_local_endpoint
 from .models import AISecurityReport, FilterEvaluationResult
 
@@ -150,6 +153,7 @@ class AnthropicSOCAnalyst:
 
     def __init__(self, config: AppConfig) -> None:
         self.config = config
+        self.last_privacy_audit: dict[str, Any] | None = None
         self.client = (
             Anthropic(
                 api_key=config.llm_api_key,
@@ -177,6 +181,33 @@ class AnthropicSOCAnalyst:
         if self._requires_api_key() and not self.config.llm_api_key:
             raise RuntimeError(
                 f"API key (ANTHROPIC_API_KEY / LLM_API_KEY) is not configured for provider '{self.config.llm_provider}'."
+            )
+
+        self.last_privacy_audit = None
+        use_anon = self.config.should_anonymize_cloud_data
+        anon: AnonymizationSession | None = None
+        if use_anon:
+            anon = AnonymizationSession()
+            config_dir = None
+            for path_candidate in (
+                self.config.known_flows_path,
+                self.config.known_endpoint_rules_path,
+                self.config.known_fritzbox_rules_path,
+            ):
+                if path_candidate is not None:
+                    config_dir = path_candidate.parent
+                    break
+            anon.seed_from_runtime_context(
+                {
+                    "pfsense_gateway_ips": ",".join(sorted(self.config.pfsense_gateway_ips)),
+                    "whitelist_internal_ips": ",".join(sorted(self.config.whitelist_internal_ips)),
+                    "web_public_host": self.config.web_public_host,
+                    "email_from": self.config.email_from,
+                    "email_to": self.config.email_to,
+                    "smtp_username": self.config.smtp_username,
+                },
+                config_dir=config_dir,
+                dhcp_leases_path=self.config.dhcp_leases_path,
             )
 
         if evaluation.router_source == "fritzbox":
@@ -211,6 +242,9 @@ class AnthropicSOCAnalyst:
                 payload_dict["known_authorized_endpoint_rules"] = (
                     evaluation.known_endpoint_rules_context
                 )
+
+            if anon is not None:
+                payload_dict = anon.anonymize_data(payload_dict)
 
             user_message = (
                 "Analyze the following aggregated AVM FRITZ!Box TR-064 security telemetry "
@@ -253,6 +287,9 @@ class AnthropicSOCAnalyst:
                     evaluation.known_endpoint_rules_context
                 )
 
+            if anon is not None:
+                payload_dict = anon.anonymize_data(payload_dict)
+
             user_message = (
                 "Analyze the following aggregated pfSense firewall and endpoint security telemetry and return "
                 "the JSON security report:\n\n"
@@ -262,6 +299,35 @@ class AnthropicSOCAnalyst:
             system_prompt = SYSTEM_PROMPT_TEMPLATE.format(
                 report_language=self.config.ai_report_language
             )
+
+        if anon is not None:
+            system_prompt = f"{system_prompt}\n\n{ANONYMIZATION_SYSTEM_PROMPT_NOTE}"
+            logger.info(
+                "Cloud LLM data anonymization active (provider=%s, model=%s): %s",
+                self.config.llm_provider,
+                self.config.llm_model,
+                anon.summary_text(),
+            )
+
+        privacy_status = (
+            "local"
+            if not self.config.is_cloud_llm
+            else ("anonymized" if anon is not None else "unmasked")
+        )
+        endpoint_host = (urlparse(self.config.llm_base_url).hostname or "").strip().lower()
+        payload_sha256 = hashlib.sha256(user_message.encode("utf-8")).hexdigest()
+        self.last_privacy_audit = {
+            "source": "analyzer",
+            "actor": "system",
+            "llm_provider": self.config.llm_provider,
+            "model_used": self.config.llm_model,
+            "endpoint_host": endpoint_host,
+            "is_cloud": self.config.is_cloud_llm,
+            "privacy_status": privacy_status,
+            "entity_counts": anon.stats() if anon is not None else {},
+            "payload_sha256": payload_sha256,
+            "sanitized_payload": user_message if privacy_status == "anonymized" else "",
+        }
 
         last_error: Exception | None = None
         for attempt in range(1, max_retries + 1):
@@ -310,6 +376,16 @@ class AnthropicSOCAnalyst:
                     )
 
                 report = self._parse_json_response(raw_text, stop_reason=stop_reason)
+                if anon is not None:
+                    report.title = anon.deanonymize_text(report.title)
+                    report.executive_summary = anon.deanonymize_text(report.executive_summary)
+                    report.key_findings = [anon.deanonymize_text(x) for x in report.key_findings]
+                    report.recommended_actions = [
+                        anon.deanonymize_text(x) for x in report.recommended_actions
+                    ]
+                    restored_ips = [anon.deanonymize_text(x) for x in report.suspicious_ips]
+                    report.suspicious_ips = list(dict.fromkeys(ip for ip in restored_ips if ip))
+                    report.anonymized = True
                 report.model_used = self.config.llm_model
                 report.input_tokens = in_tokens
                 report.output_tokens = out_tokens

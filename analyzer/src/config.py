@@ -73,8 +73,11 @@ def normalize_openai_base_url(url: str | None, provider: str = "openai") -> str:
     return cleaned
 
 
+_CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+
+
 def is_local_endpoint(url: str) -> bool:
-    """Return True if the base URL points to localhost, Docker host, or a private RFC1918 IP."""
+    """Return True if the base URL points to localhost, Docker host, Tailscale CGNAT, or a private RFC1918 IP."""
     try:
         parsed = urlparse(url)
         host = (parsed.hostname or "").strip().lower()
@@ -85,13 +88,28 @@ def is_local_endpoint(url: str) -> bool:
         return False
     if host in {"localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal"}:
         return True
-    if host.endswith((".local", ".internal", ".lan")):
+    if host.endswith((".local", ".internal", ".lan", ".home.arpa")):
         return True
     try:
         addr = ipaddress.ip_address(host)
-        return addr.is_private or addr.is_loopback or addr.is_link_local
+        return (
+            addr.is_private
+            or addr.is_loopback
+            or addr.is_link_local
+            or (addr.version == 4 and addr in _CGNAT_NETWORK)
+        )
     except ValueError:
         return False
+
+
+def is_cloud_llm_endpoint(provider: str, base_url: str) -> bool:
+    """Return True if the resolved provider/base URL targets a remote cloud LLM endpoint."""
+    norm_provider = (provider or "anthropic").strip().lower()
+    if norm_provider == "anthropic":
+        resolved = normalize_anthropic_base_url(base_url)
+    else:
+        resolved = normalize_openai_base_url(base_url, provider=norm_provider)
+    return not is_local_endpoint(resolved)
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +136,9 @@ class AppConfig:
 
     # Post-filter GeoIP & ASN enrichment toggle
     enable_geoip: bool = True
+    # Cloud LLM data anonymization toggle & privacy audit retention
+    llm_anonymize_cloud_data: bool = True
+    privacy_audit_retention_days: int = 90
 
     # Dynamic Device Identity & DHCP Lease Resolution settings
     dhcp_lease_ttl_hours: int = 168
@@ -211,6 +232,16 @@ class AppConfig:
     def dhcp_leases_path(self) -> Path:
         """Location of the persisted DHCP lease & device identity table."""
         return self.state_file_path.with_name("dhcp_leases.json")
+
+    @property
+    def is_cloud_llm(self) -> bool:
+        """Return True when the configured LLM endpoint points to a cloud service."""
+        return is_cloud_llm_endpoint(self.llm_provider, self.llm_base_url)
+
+    @property
+    def should_anonymize_cloud_data(self) -> bool:
+        """Return True when cloud data anonymization is enabled and the endpoint is cloud."""
+        return self.llm_anonymize_cloud_data and self.is_cloud_llm
 
     def __post_init__(self) -> None:
         provider = (self.llm_provider or "anthropic").strip().lower()
@@ -330,6 +361,14 @@ class AppConfig:
             "true",
             "yes",
         }
+        llm_anonymize_cloud_data = os.getenv("LLM_ANONYMIZE_CLOUD_DATA", "true").lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+        privacy_audit_retention_days = max(
+            1, min(int(os.getenv("PRIVACY_AUDIT_RETENTION_DAYS", "90")), 3650)
+        )
         enable_ptr_fallback = os.getenv("ENABLE_PTR_FALLBACK", "true").lower() in {
             "1",
             "true",
@@ -404,6 +443,8 @@ class AppConfig:
             ).strip(),
             openrouter_app_name=os.getenv("OPENROUTER_APP_NAME", "PfsenseMon").strip(),
             enable_geoip=enable_geoip,
+            llm_anonymize_cloud_data=llm_anonymize_cloud_data,
+            privacy_audit_retention_days=privacy_audit_retention_days,
             dhcp_lease_ttl_hours=max(1, int(os.getenv("DHCP_LEASE_TTL_HOURS", "168"))),
             enable_ptr_fallback=enable_ptr_fallback,
             enable_endpoint_audit=enable_endpoint_audit,
@@ -530,6 +571,10 @@ class AppConfig:
             ).strip(),
             openrouter_app_name=os.getenv("OPENROUTER_APP_NAME", "XSenseMon").strip(),
             enable_geoip=bool(settings.get("enable_geoip", True)),
+            llm_anonymize_cloud_data=bool(settings.get("llm_anonymize_cloud_data", True)),
+            privacy_audit_retention_days=max(
+                1, min(int(settings.get("privacy_audit_retention_days") or 90), 3650)
+            ),
             dhcp_lease_ttl_hours=max(1, int(settings.get("dhcp_lease_ttl_hours") or 168)),
             enable_ptr_fallback=bool(settings.get("enable_ptr_fallback", True)),
             enable_endpoint_audit=bool(settings.get("enable_endpoint_audit", True)),

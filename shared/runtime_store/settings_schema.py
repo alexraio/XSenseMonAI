@@ -62,6 +62,20 @@ SETTINGS_SPECS: tuple[SettingSpec, ...] = (
     SettingSpec("llm_structured_output", "bool", True, "ai", "LLM_STRUCTURED_OUTPUT"),
     SettingSpec("ai_report_language", "str", "Italian", "ai", "AI_REPORT_LANGUAGE"),
     SettingSpec("enable_geoip", "bool", True, "ai", "ENABLE_GEOIP"),
+    SettingSpec(
+        "llm_anonymize_cloud_data",
+        "bool",
+        True,
+        "ai",
+        "LLM_ANONYMIZE_CLOUD_DATA",
+    ),
+    SettingSpec(
+        "privacy_audit_retention_days",
+        "int",
+        90,
+        "ai",
+        "PRIVACY_AUDIT_RETENTION_DAYS",
+    ),
     # AI Assistant (XSenseBot Web UI Chatbot)
     SettingSpec("chat_enabled", "bool", True, "ai", "CHAT_ENABLED"),
     SettingSpec("chat_allow_readonly", "bool", False, "ai", "CHAT_ALLOW_READONLY"),
@@ -309,6 +323,8 @@ def validate_settings_updates(updates: Mapping[str, Any]) -> dict[str, Any]:
             coerced = max(256, int(coerced))
         if key == "llm_timeout_seconds":
             coerced = max(5.0, float(coerced))
+        if key == "privacy_audit_retention_days":
+            coerced = max(1, min(int(coerced), 3650))
         if key == "smtp_security":
             coerced = str(coerced).strip().lower() or "starttls"
             if coerced not in {"starttls", "ssl", "none"}:

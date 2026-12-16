@@ -28,6 +28,8 @@ SCRYPT_R = 8
 SCRYPT_P = 1
 SCRYPT_DKLEN = 32
 SESSION_TTL_HOURS = 24 * 7
+MAX_PRIVACY_AUDIT_PAYLOAD_CHARS = 32_768
+MAX_PRIVACY_AUDIT_ROWS = 2000
 
 
 def _utc_now_iso() -> str:
@@ -182,6 +184,8 @@ class RuntimeStore:
                     model_used TEXT NOT NULL DEFAULT '',
                     input_tokens INTEGER NOT NULL DEFAULT 0,
                     output_tokens INTEGER NOT NULL DEFAULT 0,
+                    anonymized INTEGER NOT NULL DEFAULT 0,
+                    privacy_audit_id TEXT NOT NULL DEFAULT '',
                     is_read INTEGER NOT NULL DEFAULT 0
                 );
 
@@ -225,11 +229,39 @@ class RuntimeStore:
                     tool_calls_json TEXT NOT NULL DEFAULT '[]',
                     attached_objects_json TEXT NOT NULL DEFAULT '[]',
                     model_used TEXT NOT NULL DEFAULT '',
+                    privacy_status TEXT NOT NULL DEFAULT '',
+                    anonymization_summary TEXT NOT NULL DEFAULT '',
+                    privacy_audit_id TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_chat_messages_session_created
                     ON chat_messages(session_id, created_at ASC);
+
+                CREATE TABLE IF NOT EXISTS llm_privacy_audit (
+                    id TEXT PRIMARY KEY,
+                    timestamp TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    actor TEXT NOT NULL DEFAULT 'system',
+                    llm_provider TEXT NOT NULL DEFAULT '',
+                    model_used TEXT NOT NULL DEFAULT '',
+                    endpoint_host TEXT NOT NULL DEFAULT '',
+                    is_cloud INTEGER NOT NULL DEFAULT 0,
+                    privacy_status TEXT NOT NULL,
+                    entity_counts_json TEXT NOT NULL DEFAULT '{}',
+                    total_masked_entities INTEGER NOT NULL DEFAULT 0,
+                    payload_sha256 TEXT NOT NULL DEFAULT '',
+                    sanitized_payload TEXT NOT NULL DEFAULT '',
+                    payload_truncated INTEGER NOT NULL DEFAULT 0,
+                    payload_note TEXT NOT NULL DEFAULT '',
+                    reference_id TEXT NOT NULL DEFAULT ''
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_llm_privacy_audit_timestamp
+                    ON llm_privacy_audit(timestamp DESC);
+
+                CREATE INDEX IF NOT EXISTS idx_llm_privacy_audit_source_status
+                    ON llm_privacy_audit(source, privacy_status);
                 """
             )
             existing_cols = {
@@ -239,6 +271,31 @@ class RuntimeStore:
             if "suggested_rules_json" not in existing_cols:
                 conn.execute(
                     "ALTER TABLE ai_reports ADD COLUMN suggested_rules_json TEXT NOT NULL DEFAULT '[]'"
+                )
+            if "anonymized" not in existing_cols:
+                conn.execute(
+                    "ALTER TABLE ai_reports ADD COLUMN anonymized INTEGER NOT NULL DEFAULT 0"
+                )
+            if "privacy_audit_id" not in existing_cols:
+                conn.execute(
+                    "ALTER TABLE ai_reports ADD COLUMN privacy_audit_id TEXT NOT NULL DEFAULT ''"
+                )
+
+            existing_msg_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(chat_messages)").fetchall()
+            }
+            if "privacy_status" not in existing_msg_cols:
+                conn.execute(
+                    "ALTER TABLE chat_messages ADD COLUMN privacy_status TEXT NOT NULL DEFAULT ''"
+                )
+            if "anonymization_summary" not in existing_msg_cols:
+                conn.execute(
+                    "ALTER TABLE chat_messages ADD COLUMN anonymization_summary TEXT NOT NULL DEFAULT ''"
+                )
+            if "privacy_audit_id" not in existing_msg_cols:
+                conn.execute(
+                    "ALTER TABLE chat_messages ADD COLUMN privacy_audit_id TEXT NOT NULL DEFAULT ''"
                 )
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -720,6 +777,8 @@ class RuntimeStore:
         model_used: str = "",
         input_tokens: int = 0,
         output_tokens: int = 0,
+        anonymized: bool = False,
+        privacy_audit_id: str = "",
         window_start: str | None = None,
         window_end: str | None = None,
         created_at: str | None = None,
@@ -739,8 +798,9 @@ class RuntimeStore:
                         key_findings_json, recommended_actions_json,
                         suspicious_ips_json, trigger_reasons_json,
                         suggested_rules_json,
-                        llm_provider, model_used, input_tokens, output_tokens, is_read
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        llm_provider, model_used, input_tokens, output_tokens,
+                        anonymized, privacy_audit_id, is_read
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         rid,
@@ -760,6 +820,8 @@ class RuntimeStore:
                         model_used,
                         int(input_tokens),
                         int(output_tokens),
+                        1 if anonymized else 0,
+                        str(privacy_audit_id or ""),
                         1 if is_read else 0,
                     ),
                 )
@@ -788,6 +850,8 @@ class RuntimeStore:
             "model_used": row["model_used"],
             "input_tokens": int(row["input_tokens"]),
             "output_tokens": int(row["output_tokens"]),
+            "anonymized": bool(row["anonymized"]),
+            "privacy_audit_id": str(row["privacy_audit_id"] or ""),
             "is_read": bool(row["is_read"]),
         }
 
@@ -1026,7 +1090,9 @@ class RuntimeStore:
             msg_rows = conn.execute(
                 """
                 SELECT id, session_id, role, content, tool_calls_json,
-                       attached_objects_json, model_used, created_at
+                       attached_objects_json, model_used,
+                       privacy_status, anonymization_summary, privacy_audit_id,
+                       created_at
                 FROM chat_messages
                 WHERE session_id = ?
                 ORDER BY created_at ASC, rowid ASC
@@ -1042,6 +1108,9 @@ class RuntimeStore:
                 "tool_calls": json.loads(r["tool_calls_json"] or "[]"),
                 "attached_objects": json.loads(r["attached_objects_json"] or "[]"),
                 "model_used": str(r["model_used"] or ""),
+                "privacy_status": str(r["privacy_status"] or ""),
+                "anonymization_summary": str(r["anonymization_summary"] or ""),
+                "privacy_audit_id": str(r["privacy_audit_id"] or ""),
                 "created_at": str(r["created_at"]),
             }
             for r in msg_rows
@@ -1074,6 +1143,9 @@ class RuntimeStore:
         tool_calls: list[dict[str, Any]] | None = None,
         attached_objects: list[dict[str, Any]] | None = None,
         model_used: str = "",
+        privacy_status: str = "",
+        anonymization_summary: str = "",
+        privacy_audit_id: str = "",
         auto_title: str | None = None,
     ) -> dict[str, Any]:
         if role not in {"user", "assistant"}:
@@ -1083,6 +1155,9 @@ class RuntimeStore:
         tc_json = json.dumps(tool_calls or [], ensure_ascii=False)
         ao_json = json.dumps(attached_objects or [], ensure_ascii=False)
         clean_model = str(model_used or "")[:120]
+        clean_privacy_status = str(privacy_status or "")[:24]
+        clean_anon_summary = str(anonymization_summary or "")[:200]
+        clean_audit_id = str(privacy_audit_id or "")[:64]
 
         with self._lock, self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -1098,11 +1173,25 @@ class RuntimeStore:
                     """
                     INSERT INTO chat_messages (
                         id, session_id, role, content, tool_calls_json,
-                        attached_objects_json, model_used, created_at
+                        attached_objects_json, model_used,
+                        privacy_status, anonymization_summary, privacy_audit_id,
+                        created_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (mid, session_id, role, content, tc_json, ao_json, clean_model, now),
+                    (
+                        mid,
+                        session_id,
+                        role,
+                        content,
+                        tc_json,
+                        ao_json,
+                        clean_model,
+                        clean_privacy_status,
+                        clean_anon_summary,
+                        clean_audit_id,
+                        now,
+                    ),
                 )
 
                 new_title = str(sess["title"])
@@ -1129,6 +1218,280 @@ class RuntimeStore:
             "tool_calls": tool_calls or [],
             "attached_objects": attached_objects or [],
             "model_used": clean_model,
+            "privacy_status": clean_privacy_status,
+            "anonymization_summary": clean_anon_summary,
+            "privacy_audit_id": clean_audit_id,
             "created_at": now,
             "session_title": new_title,
         }
+
+    # ------------------------------------------------------------------
+    # LLM Privacy Audit Log (Security Auditing)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _row_to_privacy_audit(
+        row: sqlite3.Row, *, include_payload: bool
+    ) -> dict[str, Any]:
+        counts_raw = json.loads(row["entity_counts_json"] or "{}")
+        counts = {
+            str(k): int(v)
+            for k, v in counts_raw.items()
+            if isinstance(k, str) and int(v) > 0
+        }
+        item: dict[str, Any] = {
+            "id": str(row["id"]),
+            "timestamp": str(row["timestamp"]),
+            "source": str(row["source"]),
+            "actor": str(row["actor"] or "system"),
+            "llm_provider": str(row["llm_provider"] or ""),
+            "model_used": str(row["model_used"] or ""),
+            "endpoint_host": str(row["endpoint_host"] or ""),
+            "is_cloud": bool(row["is_cloud"]),
+            "privacy_status": str(row["privacy_status"]),
+            "entity_counts": counts,
+            "total_masked_entities": int(row["total_masked_entities"] or 0),
+            "payload_sha256": str(row["payload_sha256"] or ""),
+            "has_payload": bool(row["sanitized_payload"]),
+            "payload_truncated": bool(row["payload_truncated"]),
+            "payload_note": str(row["payload_note"] or ""),
+            "reference_id": str(row["reference_id"] or ""),
+        }
+        if include_payload:
+            item["sanitized_payload"] = str(row["sanitized_payload"] or "")
+        return item
+
+    def record_llm_privacy_audit(
+        self,
+        *,
+        source: str,
+        actor: str = "system",
+        llm_provider: str = "",
+        model_used: str = "",
+        endpoint_host: str = "",
+        is_cloud: bool = False,
+        privacy_status: str = "local",
+        entity_counts: dict[str, int] | None = None,
+        payload_sha256: str = "",
+        sanitized_payload: str = "",
+        payload_note: str = "",
+        reference_id: str = "",
+        timestamp: str | None = None,
+        retention_days: int = 90,
+        max_rows: int = MAX_PRIVACY_AUDIT_ROWS,
+    ) -> str:
+        clean_source = source.strip().lower()
+        if clean_source not in {"analyzer", "xsensebot"}:
+            raise ValueError("privacy audit source must be 'analyzer' or 'xsensebot'")
+
+        clean_status = privacy_status.strip().lower()
+        if clean_status not in {"anonymized", "unmasked", "local"}:
+            raise ValueError("privacy_status must be 'anonymized', 'unmasked', or 'local'")
+
+        clean_counts = {
+            str(k): int(v)
+            for k, v in (entity_counts or {}).items()
+            if int(v) > 0
+        }
+        total_masked = sum(clean_counts.values())
+
+        # Hard privacy invariant: NEVER store unmasked/local outbound payloads on disk
+        stored_payload = ""
+        truncated = False
+        note = str(payload_note or "").strip()
+        if clean_status == "anonymized":
+            raw_payload = str(sanitized_payload or "")
+            if len(raw_payload) > MAX_PRIVACY_AUDIT_PAYLOAD_CHARS:
+                stored_payload = raw_payload[:MAX_PRIVACY_AUDIT_PAYLOAD_CHARS]
+                truncated = True
+            else:
+                stored_payload = raw_payload
+            if not note:
+                note = "Sanitized outbound payload captured (real values never stored)."
+        elif clean_status == "local":
+            if not note:
+                note = "Payload capture skipped — local on-premises LLM."
+        else:
+            if not note:
+                note = "Payload capture skipped — cloud anonymization disabled (raw payload not stored)."
+
+        audit_id = uuid.uuid4().hex[:16]
+        now_dt = datetime.now(tz=UTC)
+        ts = timestamp or now_dt.isoformat()
+        safe_retention = max(1, min(int(retention_days), 3650))
+        cutoff_iso = (now_dt - timedelta(days=safe_retention)).isoformat()
+        safe_max_rows = max(10, int(max_rows))
+
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO llm_privacy_audit (
+                        id, timestamp, source, actor, llm_provider, model_used,
+                        endpoint_host, is_cloud, privacy_status, entity_counts_json,
+                        total_masked_entities, payload_sha256, sanitized_payload,
+                        payload_truncated, payload_note, reference_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        audit_id,
+                        ts,
+                        clean_source,
+                        str(actor or "system")[:80],
+                        str(llm_provider or "")[:40],
+                        str(model_used or "")[:120],
+                        str(endpoint_host or "")[:160],
+                        1 if is_cloud else 0,
+                        clean_status,
+                        json.dumps(clean_counts, ensure_ascii=False),
+                        total_masked,
+                        str(payload_sha256 or "")[:64],
+                        stored_payload,
+                        1 if truncated else 0,
+                        note[:240],
+                        str(reference_id or "")[:64],
+                    ),
+                )
+                conn.execute(
+                    "DELETE FROM llm_privacy_audit WHERE timestamp < ?",
+                    (cutoff_iso,),
+                )
+                conn.execute(
+                    """
+                    DELETE FROM llm_privacy_audit
+                    WHERE id NOT IN (
+                        SELECT id FROM llm_privacy_audit
+                        ORDER BY timestamp DESC, rowid DESC
+                        LIMIT ?
+                    )
+                    """,
+                    (safe_max_rows,),
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+        return audit_id
+
+    def list_llm_privacy_audit(
+        self,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+        source: str = "",
+        privacy_status: str = "",
+        include_payload: bool = False,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        clean_src = (source or "").strip().lower()
+        if clean_src in {"analyzer", "xsensebot"}:
+            clauses.append("source = ?")
+            params.append(clean_src)
+        clean_status = (privacy_status or "").strip().lower()
+        if clean_status in {"anonymized", "unmasked", "local"}:
+            clauses.append("privacy_status = ?")
+            params.append(clean_status)
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        safe_limit = max(1, min(int(limit), 2000))
+        safe_offset = max(0, int(offset))
+        sql = (
+            f"SELECT * FROM llm_privacy_audit {where_sql} "
+            "ORDER BY timestamp DESC, rowid DESC LIMIT ? OFFSET ?"
+        )
+        params.extend([safe_limit, safe_offset])
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [
+            self._row_to_privacy_audit(r, include_payload=include_payload)
+            for r in rows
+        ]
+
+    def get_llm_privacy_audit(self, audit_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM llm_privacy_audit WHERE id = ?",
+                (audit_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return self._row_to_privacy_audit(row, include_payload=True)
+
+    def get_llm_privacy_audit_summary(self) -> dict[str, Any]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT timestamp, source, privacy_status, entity_counts_json, total_masked_entities
+                FROM llm_privacy_audit
+                """
+            ).fetchall()
+
+        total_calls = len(rows)
+        cloud_anonymized = 0
+        cloud_unmasked = 0
+        local_calls = 0
+        total_entities_masked = 0
+        by_source: dict[str, int] = {"analyzer": 0, "xsensebot": 0}
+        by_entity_category: dict[str, int] = {}
+        timestamps: list[str] = []
+
+        for r in rows:
+            src = str(r["source"] or "")
+            if src in by_source:
+                by_source[src] += 1
+            status_val = str(r["privacy_status"] or "")
+            if status_val == "anonymized":
+                cloud_anonymized += 1
+            elif status_val == "unmasked":
+                cloud_unmasked += 1
+            elif status_val == "local":
+                local_calls += 1
+
+            total_entities_masked += int(r["total_masked_entities"] or 0)
+            try:
+                counts_obj = json.loads(r["entity_counts_json"] or "{}")
+            except (json.JSONDecodeError, TypeError):
+                counts_obj = {}
+            if isinstance(counts_obj, dict):
+                for cat, cnt in counts_obj.items():
+                    if int(cnt) > 0:
+                        by_entity_category[str(cat)] = by_entity_category.get(str(cat), 0) + int(cnt)
+            if r["timestamp"]:
+                timestamps.append(str(r["timestamp"]))
+
+        cloud_calls = cloud_anonymized + cloud_unmasked
+        cloud_anonymized_pct = (
+            round((cloud_anonymized / cloud_calls) * 100.0, 1) if cloud_calls > 0 else 100.0
+        )
+        return {
+            "total_calls": total_calls,
+            "cloud_calls": cloud_calls,
+            "cloud_anonymized": cloud_anonymized,
+            "cloud_unmasked": cloud_unmasked,
+            "local_calls": local_calls,
+            "cloud_anonymized_pct": cloud_anonymized_pct,
+            "total_entities_masked": total_entities_masked,
+            "by_source": by_source,
+            "by_entity_category": by_entity_category,
+            "oldest_timestamp": min(timestamps) if timestamps else None,
+            "newest_timestamp": max(timestamps) if timestamps else None,
+        }
+
+    def prune_llm_privacy_audit(self, *, retention_days: int) -> int:
+        safe_retention = max(1, min(int(retention_days), 3650))
+        cutoff_iso = (datetime.now(tz=UTC) - timedelta(days=safe_retention)).isoformat()
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cur = conn.execute(
+                    "DELETE FROM llm_privacy_audit WHERE timestamp < ?",
+                    (cutoff_iso,),
+                )
+                conn.execute("COMMIT")
+                return int(cur.rowcount)
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise

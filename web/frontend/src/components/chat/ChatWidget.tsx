@@ -1,22 +1,26 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowUp,
   Bot,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Cpu,
+  Eye,
   FileText,
   HelpCircle,
   History,
   Loader2,
+  Lock,
   Maximize2,
   MessageSquarePlus,
   Minimize2,
   Plus,
   Search,
   Server,
+  ShieldCheck,
   Square,
   Terminal,
   Trash2,
@@ -24,6 +28,7 @@ import {
   X,
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { PrivacyAuditPayloadModal } from '@/components/privacy/PrivacyAuditPayloadModal'
 import {
   ApiError,
   api,
@@ -32,6 +37,7 @@ import {
   type ChatSessionSummary,
   type ChatToolCallTrace,
 } from '@/lib/api'
+import { useAuth } from '@/lib/auth'
 import { ChatMarkdown } from './ChatMarkdown'
 
 interface LiveToolItem {
@@ -143,6 +149,8 @@ function ToolTraceList({
 }
 
 export function ChatWidget() {
+  const { user } = useAuth()
+  const isAdmin = user?.role === 'admin'
   const queryClient = useQueryClient()
   const [isOpen, setIsOpen] = useState(false)
   const [isExpanded, setIsExpanded] = useState(false)
@@ -150,6 +158,7 @@ export function ChatWidget() {
   const [showHistory, setShowHistory] = useState(false)
   const [showObjectPicker, setShowObjectPicker] = useState(false)
   const [objectQuery, setObjectQuery] = useState('')
+  const [auditModalId, setAuditModalId] = useState<string | null>(null)
 
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
   const [activeTitle, setActiveTitle] = useState('New chat')
@@ -449,6 +458,15 @@ export function ChatWidget() {
               {chatConfig.model}
             </span>
           )}
+          {chatConfig.anonymize_active && (
+            <span
+              title="Cloud privacy proxy active: local IPs, hostnames, MACs, emails, and usernames are anonymized before reaching the cloud LLM and restored locally."
+              className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--status-ok)]/40 bg-[var(--status-ok)]/10 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-ok)]"
+            >
+              <ShieldCheck className="h-3 w-3 shrink-0" />
+              <span>Anonymized</span>
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-0.5">
           <button
@@ -546,6 +564,15 @@ export function ChatWidget() {
                   LLM: {chatConfig.llm_provider} ({chatConfig.model || 'unconfigured'})
                 </span>
               </div>
+              {chatConfig.anonymize_active && (
+                <div className="mt-2 flex items-center gap-1.5 text-[11px] text-[var(--status-ok)]">
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    Cloud privacy proxy active: local infrastructure values are anonymized outbound
+                    and restored locally.
+                  </span>
+                </div>
+              )}
             </div>
             <div>
               <div className="mb-1.5 text-[11.5px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
@@ -682,6 +709,43 @@ export function ChatWidget() {
                   <div className="w-full rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/45 px-3 py-2.5">
                     <ToolTraceList traces={msg.tool_calls || []} />
                     <ChatMarkdown content={msg.content} />
+                    {msg.privacy_status && (
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)]/60 pt-1.5 text-[10.5px]">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {msg.privacy_status === 'anonymized' ? (
+                            <span className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--status-ok)]/35 bg-[var(--status-ok)]/10 px-1.5 py-0.5 font-medium text-[var(--status-ok)]">
+                              <ShieldCheck className="h-3 w-3 shrink-0" />
+                              <span>Anonymized</span>
+                            </span>
+                          ) : msg.privacy_status === 'unmasked' ? (
+                            <span className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--status-warn)]/35 bg-[var(--status-warn)]/10 px-1.5 py-0.5 font-medium text-[var(--status-warn)]">
+                              <AlertTriangle className="h-3 w-3 shrink-0" />
+                              <span>Cloud (Unmasked)</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface-alt)] px-1.5 py-0.5 font-medium text-[var(--text-secondary)]">
+                              <Lock className="h-3 w-3 shrink-0" />
+                              <span>Local LLM</span>
+                            </span>
+                          )}
+                          {msg.privacy_status === 'anonymized' && msg.anonymization_summary && (
+                            <span className="font-mono text-[var(--text-muted)]">
+                              {msg.anonymization_summary}
+                            </span>
+                          )}
+                        </div>
+                        {isAdmin && msg.privacy_audit_id && (
+                          <button
+                            type="button"
+                            onClick={() => setAuditModalId(msg.privacy_audit_id || null)}
+                            className="inline-flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer"
+                          >
+                            <Eye className="h-3 w-3" />
+                            <span>Inspect payload</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -920,6 +984,11 @@ export function ChatWidget() {
       <div className="shrink-0 pb-2 text-center text-[10.5px] text-[var(--text-muted)]">
         Read-only assistant — changes nothing. Verify critical security findings.
       </div>
+
+      <PrivacyAuditPayloadModal
+        auditId={auditModalId}
+        onClose={() => setAuditModalId(null)}
+      />
     </section>
   )
 }

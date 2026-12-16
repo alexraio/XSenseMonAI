@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckCheck, CheckCircle2, Mail, ShieldAlert, ShieldPlus } from 'lucide-react'
+import { CheckCheck, CheckCircle2, Eye, Mail, ShieldAlert, ShieldCheck, ShieldPlus } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { AppShell } from '@/components/layout/AppShell'
+import { PrivacyAuditPayloadModal } from '@/components/privacy/PrivacyAuditPayloadModal'
 import { RuleEditorModal } from '@/components/rules/RuleEditorModal'
 import {
   Badge,
@@ -38,6 +39,7 @@ export function ReportsPage() {
   const [reviewSuggestion, setReviewSuggestion] = useState<SuggestedRule | null>(null)
   const [emailModalOpen, setEmailModalOpen] = useState(false)
   const [emailRecipients, setEmailRecipients] = useState('')
+  const [auditModalId, setAuditModalId] = useState<string | null>(null)
 
   const { data, isLoading } = useQuery({
     queryKey: ['reports-list', severityFilter, unreadOnly],
@@ -214,6 +216,7 @@ export function ReportsPage() {
                           </div>
                           <div className="mt-0.5 font-mono text-[11px] text-[var(--text-muted)]">
                             {rep.router_source} &middot; {rep.model_used || 'llm'}
+                            {rep.anonymized ? ' · anonymized' : ''}
                           </div>
                         </td>
                         <td className="tabular-nums whitespace-nowrap px-3 py-2.5 align-top text-[11.5px] text-[var(--text-secondary)]">
@@ -244,6 +247,12 @@ export function ReportsPage() {
                       <Badge tone="neutral" className="font-mono">
                         {activeReport.router_source}
                       </Badge>
+                      {activeReport.anonymized && (
+                        <Badge tone="ok">
+                          <ShieldCheck className="h-3 w-3" />
+                          Anonymized
+                        </Badge>
+                      )}
                       <span className="tabular-nums text-[12px] text-[var(--text-secondary)]">
                         {new Date(activeReport.created_at).toLocaleString()}
                       </span>
@@ -251,6 +260,15 @@ export function ReportsPage() {
                     <h2 className="mt-2 text-[16px] font-semibold">{activeReport.title}</h2>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    {isAdmin && activeReport.privacy_audit_id && (
+                      <Button
+                        size="sm"
+                        onClick={() => setAuditModalId(activeReport.privacy_audit_id || null)}
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        Inspect Payload
+                      </Button>
+                    )}
                     {isAdmin && (
                       <Button size="sm" onClick={openEmailModal}>
                         <Mail className="h-3.5 w-3.5" />
@@ -505,6 +523,10 @@ export function ReportsPage() {
           }}
         />
       )}
+      <PrivacyAuditPayloadModal
+        auditId={auditModalId}
+        onClose={() => setAuditModalId(null)}
+      />
     </AppShell>
   )
 }

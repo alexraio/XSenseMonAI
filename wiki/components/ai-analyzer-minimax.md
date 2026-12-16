@@ -23,7 +23,8 @@ The `pfsensemon-analyzer` container (`analyzer/`) is the brain of **PfsenseMon**
 
 ## 1. Module Architecture (`analyzer/src/`)
 
-- [`config.py`](../../analyzer/src/config.py) (`AppConfig`): Loads `.env` settings, resolves `LLM_PROVIDER` (`anthropic`, `ollama`, `openai`, `openrouter`), normalizes base URLs via `normalize_anthropic_base_url()` and `normalize_openai_base_url()`, and detects local endpoints via `is_local_endpoint()`.
+- [`config.py`](../../analyzer/src/config.py) (`AppConfig`): Loads `.env` settings, resolves `LLM_PROVIDER` (`anthropic`, `ollama`, `openai`, `openrouter`), normalizes base URLs via `normalize_anthropic_base_url()` and `normalize_openai_base_url()`, detects local endpoints via `is_local_endpoint()` (including RFC 1918, `.home.arpa`, and RFC 6598 Tailscale CGNAT), and exposes `is_cloud_llm` / `should_anonymize_cloud_data`.
+- [`anonymizer.py`](../../analyzer/src/anonymizer.py) (`AnonymizationSession`, `StreamingDeanonymizer`): Bidirectional cloud privacy proxy replacing local IPs (`LAN-IP-n`), internal CIDRs (`SUBNET-n`), own public WAN IPs (`WAN-IP-n`), hostnames/local FQDNs (`HOST-n`), MACs (`MAC-n`), WWNs (`WWN-n`), emails (`EMAIL-n`), and non-system local usernames/home paths (`USER-n`) outbound while restoring real values locally.
 - [`models.py`](../../analyzer/src/models.py): Pydantic v2 models (`NormalizedLogEvent`, `GeoIPInfo`, `FilterEvaluationResult`, `AISecurityReport`).
 - [`loki_client.py`](../../analyzer/src/loki_client.py) (`LokiClient`): Queries Loki (`query_range`) and pushes AI reports back (`push`).
 - [`filter_engine.py`](../../analyzer/src/filter_engine.py) (`ZeroTokenFilterEngine`, `DeduplicationCache`): Threshold evaluation and persistent TTL anti-spam cache.
@@ -67,6 +68,15 @@ The `pfsensemon-analyzer` container (`analyzer/`) is the brain of **PfsenseMon**
 - Executed **only after** `ZeroTokenFilterEngine.evaluate()` sets `should_invoke_ai = True` (preserving 0 external HTTP calls during normal quiet windows).
 - Classifies private RFC1918 addresses locally via `ipaddress` without sending them externally.
 - Enriches both the JSON payload sent to the LLM (`dst_geoip` / `src_geoip`) and the Telegram alert (`📌 Involved IPs` and Raw Fallback items). Can be disabled via `ENABLE_GEOIP=false`.
+
+---
+
+## 3b. Bidirectional Cloud LLM Data Anonymization (`analyzer/src/anonymizer.py`)
+
+- Enabled by default (`LLM_ANONYMIZE_CLOUD_DATA=true`, controlled via the Web UI **Anonymize Data (Cloud Models)** switch) and **automatically bypassed** when targeting a local LLM endpoint (`ollama`, `localhost`, `host.docker.internal`, RFC 1918, `.local`/`.lan`/`.home.arpa`, or RFC 6598 Tailscale CGNAT).
+- **Outbound Masking**: Creates an ephemeral `AnonymizationSession` per cycle pre-seeded from `dhcp_leases.json`, suppression rules, gateways, and configured emails, masking private/LAN IPs (`LAN-IP-1`), internal CIDRs (`SUBNET-1`), own public WAN IP (`WAN-IP-1`), hostnames/local domains (`HOST-1`), MACs (`MAC-1`), WWNs (`WWN-1`), emails (`EMAIL-1`), and non-system usernames/home paths (`USER-1`), while preserving external attacker/destination public IPs, GeoIP/ASN metadata, MAC OUI vendors, interface role labels, and OS system accounts (`root`, `admin`, `SYSTEM`).
+- **Local Restoration**: `AnthropicSOCAnalyst.analyze()` restores all placeholders across `title`, `executive_summary`, `key_findings`, `recommended_actions`, and `suspicious_ips` before persisting to Loki/SQLite (with `anonymized=True` and a cross-linked `privacy_audit_id`) or delivering via Telegram/Email.
+- **Privacy Audit Trail**: Records each Analyzer cycle in `llm_privacy_audit` (`anonymized`, `unmasked`, or `local`) with SHA-256 hash, category counts, and sanitized payload snapshot (stored exclusively when `privacy_status == "anonymized"`, capped at 32 KB and pruned after `PRIVACY_AUDIT_RETENTION_DAYS`, default `90`).
 
 ---
 

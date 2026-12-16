@@ -335,3 +335,4 @@ class AISecurityReport(BaseModel):
     model_used: str = ""
     input_tokens: int = 0
     output_tokens: int = 0
+    anonymized: bool = False
