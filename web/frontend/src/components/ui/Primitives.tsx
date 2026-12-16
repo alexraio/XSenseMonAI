@@ -1,8 +1,12 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
+import * as SelectPrimitive from '@radix-ui/react-select'
 import * as SwitchPrimitive from '@radix-ui/react-switch'
-import { Check, Copy, X } from 'lucide-react'
+import { Check, ChevronDown, Copy, X } from 'lucide-react'
 import {
+  Children,
+  Fragment,
   createContext,
+  isValidElement,
   useCallback,
   useContext,
   useEffect,
@@ -10,7 +14,9 @@ import {
   useRef,
   useState,
   type ButtonHTMLAttributes,
+  type ChangeEvent,
   type InputHTMLAttributes,
+  type OptionHTMLAttributes,
   type ReactNode,
   type SelectHTMLAttributes,
 } from 'react'
@@ -26,7 +32,7 @@ export function Button({
   size?: 'sm' | 'md'
 }) {
   const base =
-    'inline-flex items-center justify-center gap-1.5 rounded-[3px] font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]'
+    'inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-[3px] font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] [&>svg]:shrink-0'
   const sizes = {
     sm: 'h-7 px-2.5 text-[12px]',
     md: 'h-8 px-3.5 text-[13px]',
@@ -52,26 +58,139 @@ export function Input({
   className = '',
   ...props
 }: InputHTMLAttributes<HTMLInputElement>) {
+  const hasExplicitWidth = /(?:^|\s)(?:[a-z0-9-]+:)*w-/.test(className)
   return (
     <input
-      className={`h-8 w-full rounded-[3px] border border-[var(--border-strong)] bg-[var(--bg-input)] px-2.5 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-50 ${className}`}
+      className={`h-8 ${hasExplicitWidth ? '' : 'w-full '}rounded-[3px] border border-[var(--border-strong)] bg-[var(--bg-input)] px-2.5 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-50 ${className}`}
       {...props}
     />
   )
 }
 
+const SUPPORTS_BASE_SELECT =
+  typeof CSS !== 'undefined' &&
+  typeof CSS.supports === 'function' &&
+  CSS.supports('appearance', 'base-select')
+
+const EMPTY_SELECT_SENTINEL = '__xsm_empty__'
+
+interface ExtractedSelectOption {
+  value: string
+  label: ReactNode
+  disabled?: boolean
+}
+
+function extractSelectOptions(children: ReactNode): ExtractedSelectOption[] {
+  const options: ExtractedSelectOption[] = []
+  Children.forEach(children, (child) => {
+    if (!isValidElement(child)) return
+    if (child.type === Fragment) {
+      const fragmentProps = child.props as { children?: ReactNode }
+      options.push(...extractSelectOptions(fragmentProps.children))
+      return
+    }
+    if (child.type === 'option') {
+      const optProps = child.props as OptionHTMLAttributes<HTMLOptionElement>
+      const rawVal =
+        optProps.value !== undefined ? String(optProps.value) : String(optProps.children ?? '')
+      options.push({
+        value: rawVal === '' ? EMPTY_SELECT_SENTINEL : rawVal,
+        label: optProps.children,
+        disabled: optProps.disabled,
+      })
+    }
+  })
+  return options
+}
+
 export function Select({
   className = '',
   children,
+  value,
+  onChange,
+  id,
+  name,
+  disabled,
+  required,
+  'aria-label': ariaLabel,
+  'aria-labelledby': ariaLabelledBy,
   ...props
 }: SelectHTMLAttributes<HTMLSelectElement>) {
+  if (SUPPORTS_BASE_SELECT) {
+    return (
+      <select
+        id={id}
+        name={name}
+        value={value}
+        onChange={onChange}
+        disabled={disabled}
+        required={required}
+        aria-label={ariaLabel}
+        aria-labelledby={ariaLabelledBy}
+        className={`xsm-select ${className}`.trim()}
+        {...props}
+      >
+        {children}
+      </select>
+    )
+  }
+
+  const options = extractSelectOptions(children)
+  const stringValue = value !== undefined && value !== null ? String(value) : undefined
+  const radixValue =
+    stringValue === undefined ? undefined : stringValue === '' ? EMPTY_SELECT_SENTINEL : stringValue
+
   return (
-    <select
-      className={`h-8 max-w-full whitespace-nowrap truncate rounded-[3px] border border-[var(--border-strong)] bg-[var(--bg-input)] px-2.5 text-[13px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-50 ${className}`}
-      {...props}
+    <SelectPrimitive.Root
+      value={radixValue}
+      name={name}
+      disabled={disabled}
+      required={required}
+      onValueChange={(next) => {
+        const normalized = next === EMPTY_SELECT_SENTINEL ? '' : next
+        onChange?.({
+          target: { value: normalized, name: name ?? '' },
+          currentTarget: { value: normalized, name: name ?? '' },
+        } as unknown as ChangeEvent<HTMLSelectElement>)
+      }}
     >
-      {children}
-    </select>
+      <SelectPrimitive.Trigger
+        id={id}
+        aria-label={ariaLabel}
+        aria-labelledby={ariaLabelledBy}
+        className={`inline-flex h-8 min-w-0 max-w-full items-center justify-between gap-2 rounded-[3px] border border-[var(--border-strong)] bg-[var(--bg-input)] px-2.5 text-[13px] text-[var(--text-primary)] whitespace-nowrap cursor-pointer transition-colors hover:border-[var(--text-muted)] hover:bg-[var(--bg-surface-alt)] focus:border-[var(--accent)] focus:outline-none data-[state=open]:border-[var(--accent)] data-[state=open]:ring-1 data-[state=open]:ring-[var(--accent)] disabled:opacity-50 disabled:cursor-not-allowed ${className}`}
+      >
+        <span className="truncate">
+          <SelectPrimitive.Value />
+        </span>
+        <SelectPrimitive.Icon asChild>
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
+        </SelectPrimitive.Icon>
+      </SelectPrimitive.Trigger>
+      <SelectPrimitive.Portal>
+        <SelectPrimitive.Content
+          position="popper"
+          sideOffset={4}
+          className="z-[70] max-h-72 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-[4px] border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1 text-[13px] text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
+        >
+          <SelectPrimitive.Viewport className="max-h-72 overflow-y-auto">
+            {options.map((opt) => (
+              <SelectPrimitive.Item
+                key={opt.value}
+                value={opt.value}
+                disabled={opt.disabled}
+                className="relative flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-[3px] px-2 py-1.5 text-[13px] text-[var(--text-primary)] outline-none data-[highlighted]:bg-[var(--bg-surface-hover)] data-[state=checked]:bg-[var(--accent-soft)] data-[state=checked]:font-medium data-[disabled]:pointer-events-none data-[disabled]:opacity-45"
+              >
+                <SelectPrimitive.ItemText>{opt.label}</SelectPrimitive.ItemText>
+                <SelectPrimitive.ItemIndicator className="ml-auto inline-flex shrink-0 items-center text-[var(--accent)]">
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                </SelectPrimitive.ItemIndicator>
+              </SelectPrimitive.Item>
+            ))}
+          </SelectPrimitive.Viewport>
+        </SelectPrimitive.Content>
+      </SelectPrimitive.Portal>
+    </SelectPrimitive.Root>
   )
 }
 

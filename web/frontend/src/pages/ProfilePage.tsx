@@ -98,6 +98,9 @@ export function ProfilePage() {
       void queryClient.invalidateQueries({ queryKey: ['api-keys'] })
       pushToast('API key created. Copy it now—it will not be shown again.', 'info')
     },
+    onError: (err) => {
+      pushToast(err instanceof ApiError ? err.message : 'Failed to create API key', 'error')
+    },
   })
 
   const revokeKey = useMutation({
@@ -290,17 +293,24 @@ export function ProfilePage() {
               <form
                 onSubmit={(e) => {
                   e.preventDefault()
-                  if (newKeyName.trim()) createKey.mutate(newKeyName.trim())
+                  const trimmed = newKeyName.trim()
+                  if (!trimmed) {
+                    pushToast('Enter a key label first.', 'info')
+                    return
+                  }
+                  createKey.mutate(trimmed)
                 }}
                 className="flex items-center gap-2"
               >
                 <Input
+                  aria-label="API key label"
+                  required
                   placeholder="Key label (e.g. hermes-cli)"
                   value={newKeyName}
                   onChange={(e) => setNewKeyName(e.target.value)}
                   className="w-52"
                 />
-                <Button type="submit" variant="primary" disabled={!newKeyName.trim() || createKey.isPending}>
+                <Button type="submit" variant="primary" disabled={createKey.isPending}>
                   <Plus className="h-3.5 w-3.5" />
                   Generate Key
                 </Button>
