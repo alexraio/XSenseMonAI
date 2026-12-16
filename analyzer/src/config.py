@@ -56,6 +56,8 @@ def normalize_openai_base_url(url: str | None, provider: str = "openai") -> str:
     cleaned = (url or "").strip().rstrip("/")
     if cleaned.endswith("/chat/completions"):
         cleaned = cleaned[: -len("/chat/completions")].rstrip("/")
+    elif cleaned.endswith("/models"):
+        cleaned = cleaned[: -len("/models")].rstrip("/")
 
     if not cleaned:
         if provider == "ollama":
@@ -64,7 +66,9 @@ def normalize_openai_base_url(url: str | None, provider: str = "openai") -> str:
             return "https://openrouter.ai/api/v1"
         return "https://api.openai.com/v1"
 
-    if provider == "ollama" and not cleaned.endswith("/v1"):
+    if (provider == "ollama" and not cleaned.endswith("/v1")) or (
+        provider == "openai" and urlparse(cleaned).path in {"", "/"}
+    ):
         cleaned = f"{cleaned}/v1"
     return cleaned
 

@@ -1195,3 +1195,94 @@ def test_discovered_devices_upgrades_ptr_source_on_dhcp_and_agent(
     assert by_ip["192.168.1.51"]["has_agent"] is True
     assert by_ip["192.168.1.51"]["mac"] == "00:00:5e:00:53:51"
 
+
+
+def test_endpoint_rule_advisor_filters_routine_outbound_and_shows_target(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Verify Endpoint Rule Advisor excludes non-alertable routine sockets and skips `*` in summary."""
+    with ExitStack() as stack:
+        _admin, viewer, _store, _, _state_dir = _setup_app_with_admin_and_readonly(tmp_path, stack)
+        ns_now = str(int(datetime.now(tz=UTC).timestamp() * 1e9))
+
+        def fake_query(_url: str, query: str, *_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+            if 'app="endpoint_audit"' not in query:
+                return []
+            return [
+                {
+                    "stream": {"app": "endpoint_audit", "host": "workstation-1"},
+                    "values": [
+                        [
+                            ns_now,
+                            json.dumps(
+                                {
+                                    "host": "workstation-1",
+                                    "host_os": "darwin",
+                                    "category": "network_socket",
+                                    "sub_type": "outbound_socket",
+                                    "severity_hint": "info",
+                                    "process_name": "Safari",
+                                    "binary_path": "/Applications/Safari.app/Contents/MacOS/Safari",
+                                    "hit_count": 53,
+                                }
+                            ),
+                        ],
+                        [
+                            ns_now,
+                            json.dumps(
+                                {
+                                    "host": "workstation-1",
+                                    "host_os": "darwin",
+                                    "category": "persistence",
+                                    "sub_type": "launchd_plist_created",
+                                    "persistence_change": "baseline_initialized",
+                                    "persistence_path": "/Library/LaunchDaemons/com.apple.test.plist",
+                                    "hit_count": 1,
+                                }
+                            ),
+                        ],
+                        [
+                            ns_now,
+                            json.dumps(
+                                {
+                                    "host": "workstation-1",
+                                    "host_os": "darwin",
+                                    "category": "network_socket",
+                                    "sub_type": "listen_new",
+                                    "severity_hint": "high",
+                                    "src_ip": "127.0.0.1",
+                                    "process_name": "local-dev",
+                                    "hit_count": 1,
+                                }
+                            ),
+                        ],
+                        [
+                            ns_now,
+                            json.dumps(
+                                {
+                                    "host": "workstation-1",
+                                    "host_os": "darwin",
+                                    "category": "network_socket",
+                                    "sub_type": "listen_new",
+                                    "severity_hint": "high",
+                                    "src_ip": "0.0.0.0",
+                                    "process_name": "python3",
+                                    "binary_path": "/usr/local/bin/python3",
+                                    "hit_count": 4,
+                                }
+                            ),
+                        ],
+                    ],
+                }
+            ]
+
+        monkeypatch.setattr(loki_reader, "check_loki_ready", lambda _u: True)
+        monkeypatch.setattr(loki_reader, "_query_loki_range", fake_query)
+
+        res = viewer.get("/api/rules/suggestions", params={"hours": 24, "max_per_type": 10})
+        assert res.status_code == 200
+        ep = res.json()["endpoint_rules"]
+        assert len(ep) == 1
+        assert ep[0]["sub_type"] == "listen_new"
+        assert "/usr/local/bin/python3" in ep[0]["summary"]
+        assert "(*)" not in ep[0]["summary"]

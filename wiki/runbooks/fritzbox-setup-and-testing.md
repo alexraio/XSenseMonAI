@@ -110,15 +110,10 @@ docker compose -p fritzboxmon -f docker-compose.fritzbox.yml exec -T analyzer \
 
 ---
 
-## 5. Grafana, Hermes CLI & Known Suppression Rules
+## 5. Grafana, XSenseBot & Known Suppression Rules
 
 1. **Grafana**: Add a Loki data source pointing to `http://<DOCKER_HOST_IP>:3101` (isolated) or `:3100` (standard) and import [`config/grafana/dashboard-fritzbox.json`](../../config/grafana/dashboard-fritzbox.json).
-2. **Hermes Agent CLI** ([`hermes_skill/query_pfsense_loki.py`](../../hermes_skill/query_pfsense_loki.py)):
-   ```bash
-   python3 query_pfsense_loki.py --loki-url http://<DOCKER_HOST_IP>:3101 fritzbox-summary --hours 24
-   python3 query_pfsense_loki.py --loki-url http://<DOCKER_HOST_IP>:3101 fritzbox-devices --hours 168
-   python3 query_pfsense_loki.py --loki-url http://<DOCKER_HOST_IP>:3101 fritzbox-exposure --hours 168
-   ```
+2. **XSenseBot Web UI Assistant**: Open the floating XSenseBot widget in the Web UI (with `router_source=fritzbox`) to query FRITZ!Box summaries, devices, and exposure events interactively.
 3. **Zero-Token Suppression (`config/known_fritzbox_rules.json`)**:
    - Copy snippets suggested at the bottom of Telegram `[FritzBoxMon]` alerts into `config/known_fritzbox_rules.json` (see [`config/known_fritzbox_rules.example.json`](../../config/known_fritzbox_rules.example.json)).
    - Supports `mac`, `hostname`, `dst_ip`, `port`, `proto`, `mapping_description`, `raw_log_pattern`, and UTC `time_window_utc` (e.g., `"02:00-04:00"` for nightly ISP *Zwangstrennung*).

@@ -156,6 +156,25 @@ def test_llm(
     )
 
 
+@router.post("/chat-llm/test")
+def test_chat_llm(
+    payload: LlmTestRequest,
+    _admin: AdminUserDep,
+    store: StoreDep,
+) -> dict[str, Any]:
+    raw = store.get_raw_settings()
+    api_key = payload.api_key.strip()
+    if not api_key or "*" in api_key:
+        api_key = str(raw.get("chat_llm_api_key") or "")
+    return test_llm_connection(
+        provider=payload.provider,
+        base_url=payload.base_url,
+        api_key=api_key,
+        model=payload.model,
+        max_tokens=payload.max_tokens,
+    )
+
+
 @router.post("/telegram/verify")
 def telegram_verify(
     payload: TelegramVerifyRequest,

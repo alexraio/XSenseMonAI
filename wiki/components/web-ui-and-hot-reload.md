@@ -59,3 +59,15 @@ The **XSenseMon** Web UI (`web/`) provides a clean, utilitarian control plane in
 - **Network Inventory, Endpoint Enrollment & Event Explorer ([`network.py`](../../web/backend/routers/network.py), `NetworkPage.tsx`)**:
   - Reads `analyzer_state:/app/analyzer_state:ro` (`dhcp_leases.json`) combined with bounded Loki queries, fast parallel TTL-cached Reverse DNS (`PTR`) fallback (`0.5s` deadline), MAC OUI vendor enrichment, and `pfsense_interface_context` subnet mapping for LAN device discovery.
   - Exposes connected `pfsensemon-agent` health (`online`/`stale`/`offline`), admin-only token reveal/rotation + per-OS installer snippets, and allowlisted LogQL Event Explorer search (with clean DHCP/auth formatting and Review & Suppress rule creation).
+
+
+## XSenseBot AI Assistant & Native Read-Only SOC Tool Layer
+
+- **Floating Xbot-Style Widget ([`ChatWidget.tsx`](../../web/frontend/src/components/chat/ChatWidget.tsx), [`ChatMarkdown.tsx`](../../web/frontend/src/components/chat/ChatMarkdown.tsx))**:
+  - Mounted persistently in [`App.tsx`](../../web/frontend/src/App.tsx) (bottom-right floating launcher expanding to compact `420px` or `740px` panel) using Dark/Light CSS tokens and XSS-safe pure-React Markdown rendering.
+  - Provides live SSE streaming with collapsible tool-call indicators, Stop abort control, dynamic suggested prompts, `?` capabilities overview, SQLite-backed `History` / `New chat`, and `+ Add object` context chips (Network Devices, Endpoint Agents, AI Reports).
+- **Native Read-Only Tool Layer ([`chat_tools.py`](../../web/backend/chat_tools.py))**:
+  - Replaces the retired external Hermes CLI by providing 12 strictly read-only tools dynamically filtered by `router_source`: pfSense (`get_pfsense_summary` with backward Tier 3 pagination + GeoIP/ASN, `inspect_ip`, `get_outbound_anomalies`), FRITZ!Box (`get_fritzbox_summary`, `get_fritzbox_devices`, `get_fritzbox_exposure`), and cross-cutting tools (`get_endpoint_agents`, `get_endpoint_audit_summary`, `list_network_devices`, `list_active_suppression_rules`, `get_ai_reports`, and secret-free `get_system_status`), with a `12,000`-character payload budget.
+- **Multi-Provider Streaming Engine & Settings ([`chat_engine.py`](../../web/backend/chat_engine.py), [`chat.py`](../../web/backend/routers/chat.py))**:
+  - Supports Anthropic/MiniMax `/v1/messages` (`tool_use`, omitting `temperature` for MiniMax and dropping `thinking` blocks) and OpenAI-compatible `/chat/completions` (`tool_calls` with stateful `<think>` stripping and HTTP 400 unsupported-tool detection).
+  - Inherits Analyzer LLM settings by default or uses an independent Fernet-encrypted Assistant LLM configuration (`chat_use_custom_llm`, tested via `POST /api/discovery/chat-llm/test`), gated by `chat_enabled`, `chat_allow_readonly` RBAC, per-user rate limiting (`20` req / `5` min), and 30-session auto-pruning in `chat_sessions` / `chat_messages`.

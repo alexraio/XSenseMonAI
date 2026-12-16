@@ -62,6 +62,14 @@ SETTINGS_SPECS: tuple[SettingSpec, ...] = (
     SettingSpec("llm_structured_output", "bool", True, "ai", "LLM_STRUCTURED_OUTPUT"),
     SettingSpec("ai_report_language", "str", "Italian", "ai", "AI_REPORT_LANGUAGE"),
     SettingSpec("enable_geoip", "bool", True, "ai", "ENABLE_GEOIP"),
+    # AI Assistant (XSenseBot Web UI Chatbot)
+    SettingSpec("chat_enabled", "bool", True, "ai", "CHAT_ENABLED"),
+    SettingSpec("chat_allow_readonly", "bool", False, "ai", "CHAT_ALLOW_READONLY"),
+    SettingSpec("chat_use_custom_llm", "bool", False, "ai", "CHAT_USE_CUSTOM_LLM"),
+    SettingSpec("chat_llm_provider", "str", "anthropic", "ai", "CHAT_LLM_PROVIDER"),
+    SettingSpec("chat_llm_base_url", "str", "", "ai", "CHAT_LLM_BASE_URL"),
+    SettingSpec("chat_llm_api_key", "str", "", "ai", "CHAT_LLM_API_KEY", is_secret=True),
+    SettingSpec("chat_llm_model", "str", "", "ai", "CHAT_LLM_MODEL"),
     # Notifications (Telegram & Email SMTP)
     SettingSpec("telegram_enabled", "bool", False, "notifications", "TELEGRAM_ENABLED"),
     SettingSpec(
@@ -273,6 +281,15 @@ def validate_settings_updates(updates: Mapping[str, Any]) -> dict[str, Any]:
             raise ValueError("router_source must be 'pfsense' or 'fritzbox'")
         if key == "llm_provider" and coerced not in {"anthropic", "ollama", "openai", "openrouter"}:
             raise ValueError("llm_provider must be one of anthropic, ollama, openai, openrouter")
+        if key == "chat_llm_provider" and coerced not in {
+            "anthropic",
+            "ollama",
+            "openai",
+            "openrouter",
+        }:
+            raise ValueError(
+                "chat_llm_provider must be one of anthropic, ollama, openai, openrouter"
+            )
         if key == "monitoring_mode" and coerced not in {"auto", "onboarding", "steady"}:
             raise ValueError("monitoring_mode must be auto, onboarding, or steady")
         if key == "llm_reasoning_effort" and coerced not in {

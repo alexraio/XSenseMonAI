@@ -67,7 +67,7 @@ While XSenseMonAI was born with deep, native integration for **pfSense** and **O
 - **Package & Environment Management**: [`uv`](https://docs.astral.sh/uv/), `pytest`, `ruff`
 - **CI/CD**: GitHub Actions (`.github/workflows/ci.yml`) validating Python 3.12/3.13, Vector VRL syntax, OKF Wiki integrity, and Docker builds
 - **Alerting**: Telegram Bot HTTP API + optional SMTP Email (`STARTTLS`/`SSL`/LAN relay) + `[AI_REPORT]` stream ingestion back into Loki
-- **Interactive SOC Agent**: Hermes Agent custom skill (`hermes_skill/`)
+- **Interactive AI SOC Assistant (`XSenseBot`)**: Built-in floating read-only Web UI chatbot (`web/backend/chat_tools.py`, `web/backend/chat_engine.py`, `ChatWidget.tsx`) with SSE streaming, SQLite history, object attachments, and optional separate LLM provider configuration
 
 ---
 
@@ -82,7 +82,7 @@ flowchart LR
     PY -->|Only on Threshold Breach| LLM["AI SOC Analyst<br/>(Local LM Studio / Ollama / Cloud MiniMax / Claude)"]
     PY -->|Plain-Language Alert & Action Steps| TG["Telegram Bot"]
     PY -->|Store AI Report| LOKI
-    HERMES["Hermes Agent<br/>(Ubuntu VM - Isolated VLAN)"] -.->|FW Rule: TCP 3100 Only<br/>On-Demand Queries| LOKI
+    WEB["XSenseMon Web UI + XSenseBot<br/>(FastAPI + React · Port 8080/8443)"] <-->|Internal Read-Only SOC Tools| LOKI
 ```
 
 ---
@@ -123,9 +123,9 @@ PfsenseMon/
 │       ├── notifier.py              # Multi-channel dispatcher + Telegram Bot HTML notifier
 │       ├── email_notifier.py        # Stdlib SMTP Email notifier (STARTTLS/SSL/LAN relay & HTML reports)
 │       └── main.py                  # Periodic scheduler & CLI entrypoint
-├── hermes_skill/
-│   ├── SKILL.md                     # Hermes Agent skill definition
-│   └── query_pfsense_loki.py        # Zero-dependency CLI script for Hermes Ubuntu VM with GeoIP
+├── web/
+│   ├── backend/                     # FastAPI Control Plane, Discovery, & XSenseBot SSE Engine/Tools
+│   └── frontend/                    # React 19 + TypeScript + Vite + Tailwind SPA + XSenseBot Widget
 ├── scripts/
 │   └── simulate_pfsense_logs.py     # Synthetic pfSense UDP syslog generator for testing
 ├── tests/
@@ -391,50 +391,18 @@ docker compose exec analyzer python -m src.main --once --reset-dedup
 
 ---
 
-### Step 7: Configure Hermes Agent (Isolated VLAN Integration)
+### Step 7: Use the Built-In XSenseBot AI Assistant (Web UI)
 
-To allow **Hermes Agent** (running on its isolated Ubuntu VM) to investigate pfSense logs on demand without exposing the rest of your network:
+XSenseMon includes **XSenseBot**, an integrated read-only SOC chatbot accessible from the floating icon in the bottom-right corner of the Web UI (`http://<DOCKER_HOST_IP>:8080` or `https://<DOCKER_HOST_IP>:8443`):
 
-#### 7.1 Create the Scoped Firewall Rule on pfSense
-1. In pfSense WebGUI, go to **Firewall** → **Rules** → Select the **Hermes VLAN** tab.
-2. Click **Add** (top of the list, **above** any block/isolation rule):
-   - **Action**: `Pass`
-   - **Interface**: `Hermes VLAN`
-   - **Address Family**: `IPv4`
-   - **Protocol**: `TCP`
-   - **Source**: `Single host or alias` → `<HERMES_UBUNTU_VM_IP>`
-   - **Destination**: `Single host or alias` → `<DOCKER_HOST_IP>`
-   - **Destination Port Range**: `3100` to `3100`
-   - **Description**: `Allow Hermes Agent read-only query access to PfsenseMon Loki`
-3. Click **Save** and **Apply Changes**.
+- **Zero External Port Exposure**: Queries Loki, Endpoint Agents, Network Inventory, Suppression Rules, and SQLite AI Reports strictly over the internal Docker network—no need to expose Loki `TCP 3100` to external agent VMs.
+- **Read-Only by Design**: *XSenseBot reads your logs, rules, and reports, and changes nothing.*
+- **Interactive Features**: Real-time SSE streaming with collapsible tool-call indicators, Markdown tables, `+ Add object` context picker (Devices, Endpoint Agents, AI Reports), per-user SQLite chat history, and optional separate LLM provider/model configuration in **Settings → AI Engine → AI Assistant (XSenseBot)** (including `Allow Read-Only Users` RBAC).
 
-#### 7.2 Install the Skill on the Hermes Ubuntu VM
-Copy the `hermes_skill` folder to your Hermes skills directory on the Ubuntu VM:
-
-```bash
-mkdir -p ~/.hermes/skills/pfsense-security-monitor
-cp hermes_skill/SKILL.md hermes_skill/query_pfsense_loki.py ~/.hermes/skills/pfsense-security-monitor/
-chmod +x ~/.hermes/skills/pfsense-security-monitor/query_pfsense_loki.py
-```
-
-Add `LOKI_URL` to `~/.hermes/.env` on the Ubuntu VM:
-
-```bash
-echo "LOKI_URL=http://<DOCKER_HOST_IP>:3100" >> ~/.hermes/.env
-# Optional: enable bounded PTR lookups when pfSense runs Kea DHCP (which omits hostnames in lease alloc logs)
-# echo "PFSENSE_ENABLE_PTR=true" >> ~/.hermes/.env
-```
-
-Test connectivity directly from the Hermes Ubuntu VM:
-
-```bash
-python3 ~/.hermes/skills/pfsense-security-monitor/query_pfsense_loki.py summary --hours 24
-```
-
-Now you can message Hermes on Telegram at any time:
-- *"Hermes, dammi un riassunto della sicurezza di pfSense nelle ultime 24 ore."*
-- *"Hermes, controlla su Loki cosa ha fatto l'IP 185.220.101.42 negli ultimi 7 giorni e fai un whois."*
-- *"Hermes, ci sono stati dispositivi interni con traffico sospetto in uscita oggi?"*
+Try asking XSenseBot:
+- *"Summarize pfSense security activity over the last 24 hours"*
+- *"Investigate IP 198.51.100.42 over the last 7 days"*
+- *"Are there any internal devices making suspicious outbound connections today?"*
 
 ---
 
@@ -466,7 +434,7 @@ source .venv/bin/activate
 ### 2. Run Linter and Unit/Regression Tests
 
 ```bash
-ruff check analyzer hermes_skill scripts tests
+ruff check analyzer fritzbox-collector shared web/backend scripts tests
 pytest -v
 ```
 
@@ -508,7 +476,7 @@ PfsenseMon also supports **standalone monitoring of AVM FRITZ!Box routers** usin
   3. **Exposure & Posture State-Diff**: Immediate alerts on new/modified Port Forwarding rules, dynamic **UPnP/PCP** port openings, **DMZ / Exposed Host** changes, remote HTTPS/MyFRITZ! activation, and pending FRITZ!OS updates.
   4. **WAN Health & Sustained Upload Spikes**: Continuous Grafana throughput telemetry (`wan_telemetry`) plus consecutive-poll upstream spike detection (`upload_traffic_spike`).
 - **Zero-Token Suppression**: Hot-reloaded `config/known_fritzbox_rules.json` (with MAC, hostname, UPnP description, and overnight UTC `time_window_utc` rules) + copy-pasteable Telegram snippets.
-- **Dedicated Grafana Dashboard & Hermes CLI**: Import [`config/grafana/dashboard-fritzbox.json`](config/grafana/dashboard-fritzbox.json) and query via `hermes_skill/query_pfsense_loki.py fritzbox-summary`.
+- **Dedicated Grafana Dashboard & XSenseBot Tools**: Import [`config/grafana/dashboard-fritzbox.json`](config/grafana/dashboard-fritzbox.json) and query FRITZ!Box summaries, devices, or exposure changes directly via **XSenseBot** in the Web UI.
 
 ### FRITZ!OS WebGUI Prerequisites (Required)
 1. **Enable TR-064 Application Access**: *Home Network → Network → Network Settings* (IT: *Rete locale → Rete → Impostazioni di rete*, DE: *Heimnetz → Netzwerk → Netzwerkeinstellungen*) → check **Allow access for applications** and **Allow status information over UPnP**.

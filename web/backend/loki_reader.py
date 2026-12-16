@@ -1525,6 +1525,49 @@ def _suggest_flows_from_loki(
 _BENIGN_ENDPOINT_SUBTYPES = {"agent_heartbeat", "baseline_initialized", "listen_baseline", "listen_loopback"}
 
 
+def _is_loopback_ip(ip_str: str) -> bool:
+    cleaned = ip_str.strip()
+    if not cleaned:
+        return False
+    if cleaned.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(cleaned).is_loopback
+    except ValueError:
+        return False
+
+
+def _is_alertable_endpoint_event(
+    *,
+    category: str,
+    sub_type: str,
+    severity_hint: str,
+    action: str,
+    persistence_change: str,
+    src_ip: str,
+) -> bool:
+    """Mirror `EndpointCorrelationEngine._evaluate_endpoint_anomalies` alertability rules."""
+    if category == "heartbeat" or sub_type in _BENIGN_ENDPOINT_SUBTYPES:
+        return False
+    if category == "persistence":
+        return persistence_change != "baseline_initialized"
+    if category == "network_socket":
+        if sub_type == "listen_new":
+            return not _is_loopback_ip(src_ip) and severity_hint in {
+                "medium",
+                "high",
+                "critical",
+            }
+        return severity_hint in {"high", "critical"}
+    if category == "auth":
+        return (
+            severity_hint in {"high", "critical"}
+            or any(tag in sub_type for tag in ("user_add", "user_mod", "priv", "sudo_fail", "fail"))
+            or action in {"failed", "deny", "blocked"}
+        )
+    return severity_hint in {"high", "critical"}
+
+
 def _suggest_endpoint_from_loki(
     loki_url: str,
     start: datetime,
@@ -1550,8 +1593,26 @@ def _suggest_endpoint_from_loki(
                 continue
             category = str(parsed.get("category") or labels.get("category") or "system").lower()
             sub_type = str(parsed.get("sub_type") or "unknown").lower()
-            if category == "heartbeat" or sub_type in _BENIGN_ENDPOINT_SUBTYPES:
+            severity_hint = str(
+                parsed.get("severity_hint")
+                or parsed.get("severity")
+                or labels.get("severity_hint")
+                or "info"
+            ).strip().lower()
+            action = str(parsed.get("action") or "unknown").strip().lower()
+            persistence_change = str(parsed.get("persistence_change") or "").strip().lower()
+            src_ip = str(parsed.get("src_ip") or "").strip()
+
+            if not _is_alertable_endpoint_event(
+                category=category,
+                sub_type=sub_type,
+                severity_hint=severity_hint,
+                action=action,
+                persistence_change=persistence_change,
+                src_ip=src_ip,
+            ):
                 continue
+
             host = normalize_hostname(str(parsed.get("host") or labels.get("host") or ""))
             if not host:
                 continue
@@ -1566,7 +1627,7 @@ def _suggest_endpoint_from_loki(
                 host_os=str(parsed.get("host_os") or "unknown").lower(),
                 category=category,
                 sub_type=sub_type,
-                action=str(parsed.get("action") or "unknown"),
+                action=action,
                 total_hits=hits,
                 user=user,
                 process_name=process_name,
@@ -1601,7 +1662,10 @@ def _suggest_endpoint_from_loki(
             rule.process_name == "*" and rule.binary_path == "*" and rule.persistence_path == "*"
         ):
             warning = "Broad endpoint selector: add a binary path, process, or persistence path if possible."
-        target = s.persistence_path or s.binary_path or s.process_name or "*"
+        target = next(
+            (v for v in (s.persistence_path, s.binary_path, s.process_name) if v and v != "*"),
+            "*",
+        )
         results.append(
             {
                 "rule_type": "endpoint",

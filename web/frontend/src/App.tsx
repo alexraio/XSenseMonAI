@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { type ReactNode } from 'react'
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { ChatWidget } from '@/components/chat/ChatWidget'
 import { ToastProvider } from '@/components/ui/Primitives'
 import { AuthProvider, useAuth } from '@/lib/auth'
 import { ThemeProvider } from '@/lib/theme'
@@ -68,6 +69,14 @@ function LoginGate() {
   if (bootstrap?.needs_bootstrap) return <Navigate to="/bootstrap" replace />
   if (user) return <Navigate to={bootstrap?.setup_completed ? '/dashboard' : '/wizard'} replace />
   return <LoginPage />
+}
+
+function AuthenticatedChatOverlay() {
+  const { user, bootstrap } = useAuth()
+  const location = useLocation()
+  if (!user || bootstrap?.needs_bootstrap) return null
+  if (['/login', '/bootstrap', '/wizard'].includes(location.pathname)) return null
+  return <ChatWidget />
 }
 
 export function App() {
@@ -139,6 +148,7 @@ export function App() {
                 />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>
+              <AuthenticatedChatOverlay />
             </BrowserRouter>
           </AuthProvider>
         </ToastProvider>

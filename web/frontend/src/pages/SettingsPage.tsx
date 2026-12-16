@@ -49,6 +49,10 @@ export function SettingsPage() {
   const [testOutput, setTestOutput] = useState<{ tone: 'ok' | 'warn' | 'crit'; text: string } | null>(
     null,
   )
+  const [chatTestOutput, setChatTestOutput] = useState<{
+    tone: 'ok' | 'warn' | 'crit'
+    text: string
+  } | null>(null)
   const [emailTestOutput, setEmailTestOutput] = useState<{
     tone: 'ok' | 'warn' | 'crit'
     text: string
@@ -111,6 +115,7 @@ export function SettingsPage() {
       void queryClient.invalidateQueries({ queryKey: ['system-status'] })
       void queryClient.invalidateQueries({ queryKey: ['dashboard-overview'] })
       void queryClient.invalidateQueries({ queryKey: ['discovered-pfsense-interfaces'] })
+      void queryClient.invalidateQueries({ queryKey: ['chat-config'] })
       pushToast(
         `Settings saved (config v${res.config_version}). Services hot-reloaded automatically.`,
         'ok',
@@ -143,6 +148,7 @@ export function SettingsPage() {
     if (settingsData?.settings) {
       setForm(settingsData.settings)
       setTestOutput(null)
+      setChatTestOutput(null)
     }
   }
 
@@ -216,6 +222,7 @@ export function SettingsPage() {
       onSelectSidebar={(id) => {
         setSection(id as SectionId)
         setTestOutput(null)
+        setChatTestOutput(null)
         setEmailTestOutput(null)
       }}
     >
@@ -225,6 +232,7 @@ export function SettingsPage() {
         onSelect={(id) => {
           setSection(id as SectionId)
           setTestOutput(null)
+          setChatTestOutput(null)
           setEmailTestOutput(null)
         }}
       />
@@ -704,6 +712,133 @@ export function SettingsPage() {
                     />
                   </KeyValueRow>
                 </KeyValueTable>
+
+                <div className="space-y-3 pt-4 border-t border-[var(--border-subtle)]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-[14px] font-semibold">AI Assistant (XSenseBot)</h2>
+                      <p className="text-[12px] text-[var(--text-secondary)]">
+                        Read-only interactive SOC chatbot widget for querying logs, devices, rules,
+                        and reports.
+                      </p>
+                    </div>
+                    {boolVal('chat_use_custom_llm') && (
+                      <Button
+                        size="sm"
+                        onClick={async () => {
+                          const prov = strVal('chat_llm_provider', 'anthropic')
+                          const res = await api.testChatLlm({
+                            provider: prov,
+                            base_url: strVal('chat_llm_base_url'),
+                            api_key: '',
+                            model: strVal('chat_llm_model'),
+                            max_tokens: numVal('llm_max_tokens', 2500),
+                          })
+                          setChatTestOutput({ tone: res.ok ? 'ok' : 'crit', text: res.message })
+                        }}
+                      >
+                        Test Assistant LLM
+                      </Button>
+                    )}
+                  </div>
+
+                  {chatTestOutput && <Badge tone={chatTestOutput.tone}>{chatTestOutput.text}</Badge>}
+
+                  <KeyValueTable>
+                    <KeyValueRow
+                      label="Enable AI Assistant"
+                      hint="Shows the floating XSenseBot widget in the bottom-right corner."
+                    >
+                      <Switch
+                        checked={boolVal('chat_enabled', true)}
+                        onCheckedChange={(v) => setVal('chat_enabled', v)}
+                      />
+                    </KeyValueRow>
+                    <KeyValueRow
+                      label="Allow Read-Only Users"
+                      hint="Off = Administrators only. Enable carefully with cloud APIs, as interactive queries consume tokens."
+                    >
+                      <Switch
+                        checked={boolVal('chat_allow_readonly', false)}
+                        onCheckedChange={(v) => setVal('chat_allow_readonly', v)}
+                      />
+                    </KeyValueRow>
+                    <KeyValueRow
+                      label="Use Separate LLM Provider for Assistant"
+                      hint="Off = inherit the Analyzer LLM provider and model above. Enable to mix local/cloud models."
+                    >
+                      <Switch
+                        checked={boolVal('chat_use_custom_llm', false)}
+                        onCheckedChange={(v) => setVal('chat_use_custom_llm', v)}
+                      />
+                    </KeyValueRow>
+
+                    {boolVal('chat_use_custom_llm') && (
+                      <>
+                        <KeyValueRow label="Assistant LLM Provider">
+                          <Select
+                            value={strVal('chat_llm_provider', 'anthropic')}
+                            onChange={(e) => setVal('chat_llm_provider', e.target.value)}
+                            className="w-60"
+                          >
+                            <option value="anthropic">MiniMax / Anthropic</option>
+                            <option value="ollama">Ollama (Local)</option>
+                            <option value="openai">LM Studio / vLLM / OpenAI</option>
+                            <option value="openrouter">OpenRouter</option>
+                          </Select>
+                        </KeyValueRow>
+                        <KeyValueRow
+                          label="Assistant Base URL"
+                          hint="Optional for standard endpoints (defaults to provider standard URL)."
+                        >
+                          <Input
+                            value={strVal('chat_llm_base_url')}
+                            onChange={(e) => setVal('chat_llm_base_url', e.target.value)}
+                            placeholder={
+                              strVal('chat_llm_provider', 'anthropic') === 'anthropic'
+                                ? 'https://api.minimax.io/anthropic'
+                                : strVal('chat_llm_provider') === 'ollama'
+                                  ? 'http://host.docker.internal:11434/v1'
+                                  : strVal('chat_llm_provider') === 'openai'
+                                    ? 'http://host.docker.internal:1234/v1'
+                                    : 'https://openrouter.ai/api/v1'
+                            }
+                            className="font-mono"
+                          />
+                        </KeyValueRow>
+                        <KeyValueRow label="Assistant Model">
+                          <Input
+                            value={strVal('chat_llm_model')}
+                            onChange={(e) => setVal('chat_llm_model', e.target.value)}
+                            placeholder="e.g. MiniMax-M2.5 or qwen2.5:14b"
+                            className="max-w-xs font-mono"
+                          />
+                        </KeyValueRow>
+                        <KeyValueRow
+                          label="Assistant API Key"
+                          action={
+                            <Button
+                              size="sm"
+                              onClick={() =>
+                                setSecretModal({
+                                  key: 'chat_llm_api_key',
+                                  label: 'Assistant LLM API Key',
+                                  value: '',
+                                })
+                              }
+                            >
+                              Change...
+                            </Button>
+                          }
+                        >
+                          <span className="font-mono text-[var(--text-secondary)]">
+                            {boolVal('has_chat_llm_api_key') ? strVal('chat_llm_api_key') : 'Not set'}
+                          </span>
+                        </KeyValueRow>
+                      </>
+                    )}
+                  </KeyValueTable>
+                </div>
               </div>
             )}
 

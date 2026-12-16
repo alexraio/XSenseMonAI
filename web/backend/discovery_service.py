@@ -22,6 +22,7 @@ from runtime_store import (
     mask_secret,
     parse_legacy_env_file,
 )
+from src.config import normalize_openai_base_url
 from src.email_notifier import (
     SMTPSettings,
     mask_email_address,
@@ -188,16 +189,7 @@ def test_llm_connection(
             return {"ok": False, "message": f"Connection failed: {exc}", "models": [], "warning": warning}
 
     # OpenAI-compatible: ollama, openai, openrouter
-    clean_base = (base_url or "").strip().rstrip("/")
-    if prov == "ollama" and not clean_base:
-        clean_base = "http://host.docker.internal:11434/v1"
-    elif prov == "openrouter" and not clean_base:
-        clean_base = "https://openrouter.ai/api/v1"
-    elif not clean_base:
-        clean_base = "https://api.openai.com/v1"
-
-    if prov == "ollama" and not clean_base.endswith("/v1"):
-        clean_base = f"{clean_base}/v1"
+    clean_base = normalize_openai_base_url(base_url, provider=prov)
 
     if prov in {"openrouter"} and not api_key.strip():
         return {"ok": False, "message": "API key is required for OpenRouter.", "models": [], "warning": warning}
@@ -214,6 +206,17 @@ def test_llm_connection(
             resp = client.get(f"{clean_base}/models", headers=headers)
             if resp.status_code == 200:
                 data = resp.json()
+                if (
+                    isinstance(data, dict)
+                    and data.get("error")
+                    and not isinstance(data.get("data"), list)
+                ):
+                    return {
+                        "ok": False,
+                        "message": f"Endpoint returned an error: {data.get('error')}",
+                        "models": [],
+                        "warning": warning,
+                    }
                 models = [
                     str(m.get("id"))
                     for m in (data.get("data") or [])

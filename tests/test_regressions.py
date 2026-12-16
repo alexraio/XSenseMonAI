@@ -5,7 +5,7 @@ Covers production bugs and edge cases discovered during live verification:
 2. Telegram Bot non-numeric `TELEGRAM_CHAT_ID` auto-discovery via `getUpdates` & HTML escaping.
 3. Zero-Token filter strict 0-call guarantee and raw fallback alerting on LLM failure.
 4. LokiClient stream parsing & AI report persistence.
-5. Hermes Agent zero-dependency CLI (`query_pfsense_loki.py`) output verification.
+5. XSenseBot read-only SOC tool layer (`backend.chat_tools`) GeoIP & Tier 3 pagination verification.
 6. Vector VRL configuration static regression check & OKF Wiki link/frontmatter lint check.
 """
 
@@ -383,16 +383,10 @@ def test_regression_okf_wiki_integrity_and_links() -> None:
                 assert resolved.exists(), f"Broken link in {md_file}: {link_target} -> {resolved}"
 
 
-def test_regression_hermes_skill_geoip_batch_enrichment() -> None:
-    """Verify resolve_geoip_batch handles RFC1918 locally and batches public IPs."""
-    import importlib.util
-    import urllib.request
-
-    skill_path = REPO_ROOT / "hermes_skill" / "query_pfsense_loki.py"
-    spec = importlib.util.spec_from_file_location("query_pfsense_loki", skill_path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+def test_regression_chat_tools_geoip_batch_enrichment() -> None:
+    """Verify chat_tools.resolve_geoip_batch handles RFC1918 locally and batches public IPs."""
+    from backend import chat_tools
+    from src import geoip
 
     fake_batch_response = [
         {
@@ -408,14 +402,15 @@ def test_regression_hermes_skill_geoip_batch_enrichment() -> None:
     ]
 
     mock_resp = MagicMock()
-    mock_resp.__enter__.return_value.read.return_value = json.dumps(
-        fake_batch_response
-    ).encode("utf-8")
+    mock_resp.json.return_value = fake_batch_response
+    mock_resp.raise_for_status.return_value = None
+    mock_client = MagicMock()
+    mock_client.__enter__.return_value.post.return_value = mock_resp
 
-    with patch.object(urllib.request, "urlopen", return_value=mock_resp) as mock_open:
-        res = module.resolve_geoip_batch(["192.168.50.117", "109.205.211.205"])
+    with patch.object(geoip.httpx, "Client", return_value=mock_client):
+        res = chat_tools.resolve_geoip_batch(["192.168.50.117", "109.205.211.205"])
 
-    assert mock_open.call_count == 1
+    assert mock_client.__enter__.return_value.post.call_count == 1
     assert res["192.168.50.117"]["country_code"] == "LAN"
     assert res["109.205.211.205"]["country"] == "The Netherlands"
     assert res["109.205.211.205"]["country_code"] == "NL"
@@ -1012,65 +1007,14 @@ def test_regression_empty_or_truncated_reasoning_model_fails_fast(tmp_path: Path
 
 
 # ==============================================================================
-# 12. Regression: Hermes Skill .env Fallback, --no-geoip Argparse & Tier 3 Pagination
+# 12. Regression: Chat Tools Tier 3 Backward Pagination & Coverage Reporting
 # ==============================================================================
-def test_regression_hermes_skill_env_no_geoip_order_and_pagination(
-    tmp_path: Path,
-    monkeypatch: Any,
-    capsys: Any,
-) -> None:
-    """Verify ~/.hermes/.env fallback, --no-geoip flag placement, and Tier 3 pagination."""
-    import importlib.util
-    import sys
-
-    skill_path = REPO_ROOT / "hermes_skill" / "query_pfsense_loki.py"
-    spec = importlib.util.spec_from_file_location("query_pfsense_loki_reg", skill_path)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-
-    # 1. .env parsing and OS env precedence
-    env_file = tmp_path / "hermes.env"
-    env_file.write_text(
-        "# comment\n"
-        'LOKI_URL="http://192.168.10.20:3100"\n'
-        "export PFSENSE_GATEWAY_IPS='192.168.10.1'\n",
-        encoding="utf-8",
-    )
-    loaded = mod._load_hermes_env_defaults(env_file)
-    assert loaded["LOKI_URL"] == "http://192.168.10.20:3100"
-    assert loaded["PFSENSE_GATEWAY_IPS"] == "192.168.10.1"
-
-    monkeypatch.delenv("LOKI_URL", raising=False)
-    assert mod._get_setting("LOKI_URL", "http://localhost:3100", loaded) == "http://192.168.10.20:3100"
-    monkeypatch.setenv("LOKI_URL", "http://192.168.10.99:3100")
-    assert mod._get_setting("LOKI_URL", "http://localhost:3100", loaded) == "http://192.168.10.99:3100"
-
-    # 2. --no-geoip works both before and after subcommand
-    seen_enrich_flags: list[bool] = []
-
-    def fake_cmd_summary(
-        _url: str,
-        _hours: int,
-        enrich_geoip: bool = True,
-        **_kwargs: Any,
-    ) -> None:
-        seen_enrich_flags.append(enrich_geoip)
-
-    monkeypatch.setenv("HERMES_ENV_FILE", str(env_file))
-    with patch.object(mod, "cmd_summary", side_effect=fake_cmd_summary):
-        for argv in [
-            ["query_pfsense_loki.py", "--no-geoip", "summary", "--hours", "6"],
-            ["query_pfsense_loki.py", "summary", "--no-geoip", "--hours", "6"],
-            ["query_pfsense_loki.py", "summary", "--hours", "6"],
-        ]:
-            monkeypatch.setattr(sys, "argv", argv)
-            mod.main()
-
-    assert seen_enrich_flags == [False, False, True]
-
-    # 3. Tier 3 pagination covers multi-page windows and computes hours_actually_covered
+def test_regression_chat_tools_tier3_pagination_and_coverage(tmp_path: Path) -> None:
+    """Verify Tier 3 backward pagination in backend.chat_tools covers multi-page windows."""
     from datetime import timedelta
+
+    from backend import chat_tools
+    from runtime_store import RuntimeStore
 
     now_utc = datetime.now(tz=UTC)
     ts_page1 = (now_utc - timedelta(hours=4)).isoformat()
@@ -1095,6 +1039,7 @@ def test_regression_hermes_skill_env_no_geoip_order_and_pagination(
     def fake_query_loki(
         _url: str,
         logql: str,
+        *,
         hours: int = 24,
         limit: int = 2000,
         start_ns: int | None = None,
@@ -1104,9 +1049,16 @@ def test_regression_hermes_skill_env_no_geoip_order_and_pagination(
             return page2 if end_ns is not None else page1
         return []
 
-    with patch.object(mod, "query_loki", side_effect=fake_query_loki):
-        mod.cmd_summary("http://loki:3100", hours=24, enrich_geoip=False)
-        out = json.loads(capsys.readouterr().out)
+    store = RuntimeStore(tmp_path / "db.sqlite")
+    ctx = chat_tools.ChatToolContext(
+        store=store,
+        loki_url="http://loki:3100",
+        config_dir=tmp_path,
+        analyzer_state_dir=tmp_path,
+        raw_settings={"enable_geoip": False, "enable_ptr_fallback": False},
+    )
+    with patch.object(chat_tools, "query_loki", side_effect=fake_query_loki):
+        out = chat_tools.build_pfsense_summary(ctx, hours=24, include_geoip=False)
 
     win = out["tier_3_window_covered_utc"]
     assert win["records_fetched"] == 4001

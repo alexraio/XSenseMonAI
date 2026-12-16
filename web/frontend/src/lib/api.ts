@@ -311,6 +311,81 @@ export interface TlsCertificateInfo {
   error?: string
 }
 
+export interface ChatToolInfo {
+  name: string
+  description: string
+}
+
+export interface ChatConfig {
+  enabled: boolean
+  allowed: boolean
+  reason: string
+  llm_configured: boolean
+  llm_provider: string
+  model: string
+  is_custom_llm: boolean
+  router_source: 'pfsense' | 'fritzbox' | string
+  tools: ChatToolInfo[]
+  suggested_prompts: string[]
+}
+
+export interface ChatObjectRef {
+  kind: 'device' | 'endpoint' | 'report' | string
+  id: string
+  label: string
+  subtitle?: string
+  meta?: Record<string, unknown>
+}
+
+export interface ChatToolCallTrace {
+  call_id: string
+  name: string
+  arguments: Record<string, unknown>
+  duration_ms: number
+  ok: boolean
+  summary: string
+}
+
+export interface ChatMessage {
+  id: string
+  session_id: string
+  role: 'user' | 'assistant'
+  content: string
+  tool_calls: ChatToolCallTrace[]
+  attached_objects: ChatObjectRef[]
+  model_used: string
+  created_at: string
+}
+
+export interface ChatSessionSummary {
+  id: string
+  user_id: string
+  title: string
+  created_at: string
+  updated_at: string
+  message_count: number
+}
+
+export interface ChatSessionDetail extends ChatSessionSummary {
+  messages: ChatMessage[]
+}
+
+export type ChatStreamEvent =
+  | { type: 'session'; session_id: string; session_title: string; user_message_id: string }
+  | { type: 'delta'; text: string }
+  | { type: 'tool_start'; call_id: string; name: string; arguments: Record<string, unknown> }
+  | {
+      type: 'tool_done'
+      call_id: string
+      name: string
+      arguments: Record<string, unknown>
+      duration_ms: number
+      ok: boolean
+      summary: string
+    }
+  | { type: 'done'; message: ChatMessage; session_title: string }
+  | { type: 'error'; message: string }
+
 export class ApiError extends Error {
   status: number
   constructor(status: number, message: string) {
@@ -668,5 +743,104 @@ export const api = {
       total: number
       events: ExplorerEvent[]
     }>(`/api/network/events?${q.toString()}`)
+  },
+
+  testChatLlm: (body: {
+    provider: string
+    base_url: string
+    api_key: string
+    model: string
+    max_tokens: number
+  }) =>
+    request<{ ok: boolean; message: string; models?: string[]; warning?: string }>(
+      '/api/discovery/chat-llm/test',
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+
+  getChatConfig: () => request<ChatConfig>('/api/chat/config'),
+  getChatObjects: (q = '') =>
+    request<{ objects: ChatObjectRef[] }>(
+      `/api/chat/objects${q ? `?q=${encodeURIComponent(q)}` : ''}`,
+    ),
+  listChatSessions: () => request<{ sessions: ChatSessionSummary[] }>('/api/chat/sessions'),
+  createChatSession: (title = 'New chat') =>
+    request<{ session: ChatSessionDetail }>('/api/chat/sessions', {
+      method: 'POST',
+      body: JSON.stringify({ title }),
+    }),
+  getChatSession: (sessionId: string) =>
+    request<{ session: ChatSessionDetail }>(`/api/chat/sessions/${sessionId}`),
+  deleteChatSession: (sessionId: string) =>
+    request<{ ok: boolean }>(`/api/chat/sessions/${sessionId}`, { method: 'DELETE' }),
+  streamChatMessage: async (
+    sessionId: string,
+    body: { content: string; attached_objects: ChatObjectRef[] },
+    onEvent: (event: ChatStreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<void> => {
+    const resp = await fetch(`/api/chat/sessions/${sessionId}/messages`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
+      credentials: 'include',
+      body: JSON.stringify(body),
+      signal,
+    })
+
+    if (!resp.ok) {
+      const errData = await resp.json().catch(() => null)
+      const detail =
+        (errData && (errData.detail || errData.message)) ||
+        `HTTP ${resp.status} ${resp.statusText}`
+      throw new ApiError(resp.status, String(detail))
+    }
+
+    if (!resp.body) {
+      throw new ApiError(500, 'Empty streaming response from chat server')
+    }
+
+    const reader = resp.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+
+    const flushFrame = (frame: string) => {
+      let eventType = 'message'
+      const dataLines: string[] = []
+      for (const rawLine of frame.split('\n')) {
+        const line = rawLine.replace(/\r$/, '')
+        if (line.startsWith('event:')) {
+          eventType = line.slice(6).trim()
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trim())
+        }
+      }
+      if (dataLines.length === 0) return
+      try {
+        const parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>
+        onEvent({ type: eventType, ...parsed } as ChatStreamEvent)
+      } catch {
+        // Ignore malformed SSE keepalive/partial frames
+      }
+    }
+
+    while (true) {
+      const { value, done } = await reader.read()
+      if (value) {
+        buffer += decoder.decode(value, { stream: true })
+        let boundary = buffer.indexOf('\n\n')
+        while (boundary !== -1) {
+          const frame = buffer.slice(0, boundary)
+          buffer = buffer.slice(boundary + 2)
+          if (frame.trim()) flushFrame(frame)
+          boundary = buffer.indexOf('\n\n')
+        }
+      }
+      if (done) break
+    }
+    if (buffer.trim()) {
+      flushFrame(buffer)
+    }
   },
 }

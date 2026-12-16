@@ -39,7 +39,7 @@ jobs:
           python -m pip install -r analyzer/requirements.txt -r web/requirements.txt pytest ruff
 
       - name: Run Ruff linter
-        run: ruff check analyzer fritzbox-collector shared web/backend hermes_skill scripts tests
+        run: ruff check analyzer fritzbox-collector shared web/backend scripts tests
 
       - name: Run Pytest unit & regression test suite
         run: pytest -v

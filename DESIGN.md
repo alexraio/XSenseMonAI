@@ -454,3 +454,19 @@ Every endpoint event shipped to Vector `POST /v1/events` (gzipped JSON array or 
   - **Endpoint Agents & Enrollment**: Live agent status aggregation (`online`/`stale`/`offline`) plus platform-tailored copy-paste install commands (macOS, Linux, Windows, QNAP NAS) with admin-gated Bearer token reveal and rotation (auto-reloading Vector).
   - **Event Explorer**: Bounded, allowlisted LogQL queries (`source`, `tier`, `minutes`, substring search) excluding `ai_report` streams, with tailored summaries for DHCP leases and pfSense auth daemons, expandable JSON/raw details, and Review & Suppress modals.
 
+---
+
+## 14. XSenseBot Integrated Web UI AI Assistant & Native SOC Tool Layer (`feature/web-ui-chatbot`)
+
+### 14.1 Understanding Lock & Strategic Decisions
+- **Centralized Web UI Assistant (No MCP Server yet — YAGNI)**: Instead of maintaining an external standalone CLI (`hermes_skill/`) or exposing unauthenticated Loki `TCP 3100` to an external VM, interactive SOC Q&A is centralized directly inside the XSenseMon Web UI via **XSenseBot** (an expandable bottom-right floating widget inspired by Xormon's Xbot). `hermes_skill/` is retired cleanly, and its analytics (per-tier summaries, Tier 3 backward pagination, `inspect_ip`, grouped Tier 1 outbound flows, FRITZ!Box exposure/devices, GeoIP/ASN, OUI vendor, and topology flags) are ported natively into `web/backend/chat_tools.py`.
+- **Strictly Read-Only Tool Layer (`web/backend/chat_tools.py`)**: All 12 tools are strictly read-only (*"I read your logs, rules, and reports, and I change nothing"*), dynamically scoped by `router_source` (`pfsense` vs `fritzbox` + cross-cutting Endpoint Agents, Network Inventory, Active Suppression Rules, SQLite AI Reports, and sanitized non-secret System Status), and capped at `12,000` serialized characters to protect local 8k–16k LLM contexts.
+- **Multi-Provider Streaming Agent Engine (`web/backend/chat_engine.py`)**:
+  - Supports both Anthropic Messages API (`tool_use`/`tool_result`, stripping `thinking` blocks and omitting `temperature` for MiniMax) and OpenAI Chat Completions API (`tool_calls`/`role: "tool"` for Ollama, LM Studio, vLLM, OpenAI, and OpenRouter, with stateful `<think>...</think>` stripping and clear HTTP 400 unsupported-tool guidance).
+  - Defaults to inheriting the Analyzer LLM provider/model (`chat_use_custom_llm=false`), with an optional toggle in Settings (`chat_use_custom_llm=true`) + Fernet-encrypted `chat_llm_api_key` and `POST /api/discovery/chat-llm/test` to support hybrid setups (e.g., local Analyzer + cloud Assistant or vice versa).
+  - Enforces prompt-injection defenses (marking telemetry as untrusted data), `MAX_TOOL_ROUNDS = 5`, `MAX_HISTORY_MESSAGES = 12`, and per-user rate limiting (`20` requests / `5` min).
+- **Persistence, RBAC & Xbot UX (`shared/runtime_store/db.py`, `web/backend/routers/chat.py`, `ChatWidget.tsx`)**:
+  - `chat_sessions` and `chat_messages` SQLite WAL tables isolate history per `user_id` and automatically prune beyond `30` sessions per user.
+  - Enabled by default when configured (`chat_enabled=true`), restricted to `admin` by default (`chat_allow_readonly=false`) to prevent unexpected cloud token costs from `readonly` accounts.
+  - React floating widget (`ChatWidget.tsx` + XSS-safe `ChatMarkdown.tsx`) persists across route transitions, streams SSE events (`tool_start`, `tool_done`, `delta`, `done`), supports Stop abort, `History`, `New chat`, `?` capabilities drawer, and `+ Add object` chips (Devices, Endpoint Agents, AI Reports).
+

@@ -205,6 +205,31 @@ class RuntimeStore:
                     action TEXT NOT NULL,
                     detail TEXT NOT NULL DEFAULT ''
                 );
+
+                CREATE TABLE IF NOT EXISTS chat_sessions (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    title TEXT NOT NULL DEFAULT 'New chat',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_chat_sessions_user_updated
+                    ON chat_sessions(user_id, updated_at DESC);
+
+                CREATE TABLE IF NOT EXISTS chat_messages (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+                    role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
+                    content TEXT NOT NULL,
+                    tool_calls_json TEXT NOT NULL DEFAULT '[]',
+                    attached_objects_json TEXT NOT NULL DEFAULT '[]',
+                    model_used TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_chat_messages_session_created
+                    ON chat_messages(session_id, created_at ASC);
                 """
             )
             existing_cols = {
@@ -909,3 +934,201 @@ class RuntimeStore:
                 (limit,),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # XSenseBot Chat Sessions & Messages
+    # ------------------------------------------------------------------
+    def create_chat_session(
+        self,
+        user_id: str,
+        title: str = "New chat",
+        *,
+        max_sessions_per_user: int = 30,
+    ) -> dict[str, Any]:
+        sid = uuid.uuid4().hex[:16]
+        now = _utc_now_iso()
+        clean_title = (title or "New chat").strip()[:120] or "New chat"
+        cap = max(1, int(max_sessions_per_user))
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO chat_sessions (id, user_id, title, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (sid, user_id, clean_title, now, now),
+                )
+                # Auto-prune oldest sessions beyond per-user cap (messages cascade-delete)
+                conn.execute(
+                    """
+                    DELETE FROM chat_sessions
+                    WHERE user_id = ?
+                      AND id NOT IN (
+                          SELECT id FROM chat_sessions
+                          WHERE user_id = ?
+                          ORDER BY updated_at DESC, rowid DESC
+                          LIMIT ?
+                      )
+                    """,
+                    (user_id, user_id, cap),
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+        return {
+            "id": sid,
+            "user_id": user_id,
+            "title": clean_title,
+            "created_at": now,
+            "updated_at": now,
+            "message_count": 0,
+        }
+
+    def list_chat_sessions(self, user_id: str, limit: int = 30) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(int(limit), 100))
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT s.id, s.user_id, s.title, s.created_at, s.updated_at,
+                       COUNT(m.id) AS message_count
+                FROM chat_sessions s
+                LEFT JOIN chat_messages m ON m.session_id = s.id
+                WHERE s.user_id = ?
+                GROUP BY s.id
+                ORDER BY s.updated_at DESC, s.rowid DESC
+                LIMIT ?
+                """,
+                (user_id, safe_limit),
+            ).fetchall()
+        return [
+            {
+                "id": str(r["id"]),
+                "user_id": str(r["user_id"]),
+                "title": str(r["title"]),
+                "created_at": str(r["created_at"]),
+                "updated_at": str(r["updated_at"]),
+                "message_count": int(r["message_count"]),
+            }
+            for r in rows
+        ]
+
+    def get_chat_session(self, session_id: str, user_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            session_row = conn.execute(
+                "SELECT id, user_id, title, created_at, updated_at FROM chat_sessions WHERE id = ? AND user_id = ?",
+                (session_id, user_id),
+            ).fetchone()
+            if session_row is None:
+                return None
+            msg_rows = conn.execute(
+                """
+                SELECT id, session_id, role, content, tool_calls_json,
+                       attached_objects_json, model_used, created_at
+                FROM chat_messages
+                WHERE session_id = ?
+                ORDER BY created_at ASC, rowid ASC
+                """,
+                (session_id,),
+            ).fetchall()
+        messages = [
+            {
+                "id": str(r["id"]),
+                "session_id": str(r["session_id"]),
+                "role": str(r["role"]),
+                "content": str(r["content"]),
+                "tool_calls": json.loads(r["tool_calls_json"] or "[]"),
+                "attached_objects": json.loads(r["attached_objects_json"] or "[]"),
+                "model_used": str(r["model_used"] or ""),
+                "created_at": str(r["created_at"]),
+            }
+            for r in msg_rows
+        ]
+        return {
+            "id": str(session_row["id"]),
+            "user_id": str(session_row["user_id"]),
+            "title": str(session_row["title"]),
+            "created_at": str(session_row["created_at"]),
+            "updated_at": str(session_row["updated_at"]),
+            "message_count": len(messages),
+            "messages": messages,
+        }
+
+    def delete_chat_session(self, session_id: str, user_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM chat_sessions WHERE id = ? AND user_id = ?",
+                (session_id, user_id),
+            )
+            return cur.rowcount > 0
+
+    def append_chat_message(
+        self,
+        session_id: str,
+        user_id: str,
+        *,
+        role: str,
+        content: str,
+        tool_calls: list[dict[str, Any]] | None = None,
+        attached_objects: list[dict[str, Any]] | None = None,
+        model_used: str = "",
+        auto_title: str | None = None,
+    ) -> dict[str, Any]:
+        if role not in {"user", "assistant"}:
+            raise ValueError("Chat message role must be 'user' or 'assistant'")
+        mid = uuid.uuid4().hex[:16]
+        now = _utc_now_iso()
+        tc_json = json.dumps(tool_calls or [], ensure_ascii=False)
+        ao_json = json.dumps(attached_objects or [], ensure_ascii=False)
+        clean_model = str(model_used or "")[:120]
+
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                sess = conn.execute(
+                    "SELECT id, title FROM chat_sessions WHERE id = ? AND user_id = ?",
+                    (session_id, user_id),
+                ).fetchone()
+                if sess is None:
+                    raise ValueError(f"Chat session '{session_id}' not found for user")
+
+                conn.execute(
+                    """
+                    INSERT INTO chat_messages (
+                        id, session_id, role, content, tool_calls_json,
+                        attached_objects_json, model_used, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (mid, session_id, role, content, tc_json, ao_json, clean_model, now),
+                )
+
+                new_title = str(sess["title"])
+                if auto_title and new_title == "New chat":
+                    candidate = " ".join(str(auto_title).strip().split())[:60]
+                    if candidate:
+                        new_title = candidate
+
+                conn.execute(
+                    "UPDATE chat_sessions SET title = ?, updated_at = ? WHERE id = ?",
+                    (new_title, now, session_id),
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+
+        return {
+            "id": mid,
+            "session_id": session_id,
+            "role": role,
+            "content": content,
+            "tool_calls": tool_calls or [],
+            "attached_objects": attached_objects or [],
+            "model_used": clean_model,
+            "created_at": now,
+            "session_title": new_title,
+        }

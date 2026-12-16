@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -591,11 +590,10 @@ def test_fritzbox_e2e_loki_correlation_geoip_ai_and_telegram(tmp_path: Path) -> 
     assert mock_loki.push_ai_report.call_args.kwargs["router_source"] == "fritzbox"
 
 
-def test_fritzbox_dashboard_hermes_cli_compose_and_simulator(
-    capsys: Any,
-    monkeypatch: Any,
+def test_fritzbox_dashboard_chat_tools_compose_and_simulator(
+    tmp_path: Path,
 ) -> None:
-    """Verify Grafana FRITZ!Box dashboard, Hermes FRITZ!Box commands, Compose/env templates, and simulator."""
+    """Verify Grafana FRITZ!Box dashboard, XSenseBot FRITZ!Box tools, Compose/env templates, and simulator."""
     # 1. Grafana Dashboard
     dash_path = REPO_ROOT / "config" / "grafana" / "dashboard-fritzbox.json"
     dash = json.loads(dash_path.read_text(encoding="utf-8"))
@@ -605,16 +603,21 @@ def test_fritzbox_dashboard_hermes_cli_compose_and_simulator(
     panel_exprs = [t["expr"] for p in dash["panels"] for t in p.get("targets", [])]
     assert any('app="fritzbox"' in expr for expr in panel_exprs)
 
-    # 2. Hermes CLI FRITZ!Box commands
-    skill_path = REPO_ROOT / "hermes_skill" / "query_pfsense_loki.py"
-    spec = importlib.util.spec_from_file_location("query_pfsense_loki_fb_test", skill_path)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    # 2. XSenseBot native SOC tools for FRITZ!Box
+    from backend import chat_tools
+    from runtime_store import RuntimeStore
 
     now_iso = datetime.now(tz=UTC).isoformat()
 
-    def fake_query(_url: str, logql: str, hours: int = 24, limit: int = 2000) -> list[dict[str, Any]]:
+    def fake_query(
+        _url: str,
+        logql: str,
+        *,
+        hours: int = 24,
+        limit: int = 2000,
+        start_ns: int | None = None,
+        end_ns: int | None = None,
+    ) -> list[dict[str, Any]]:
         if 'category="auth"' in logql:
             return [
                 {
@@ -664,22 +667,25 @@ def test_fritzbox_dashboard_hermes_cli_compose_and_simulator(
             ]
         return []
 
-    with patch.object(mod, "query_loki", side_effect=fake_query):
-        monkeypatch.setattr(sys, "argv", ["query_pfsense_loki.py", "--no-geoip", "fritzbox-summary", "--hours", "24"])
-        mod.main()
-        sum_out = json.loads(capsys.readouterr().out)
+    fb_store = RuntimeStore(tmp_path / "fb_chat.db")
+    fb_ctx = chat_tools.ChatToolContext(
+        store=fb_store,
+        loki_url="http://loki:3100",
+        config_dir=tmp_path,
+        analyzer_state_dir=tmp_path,
+        raw_settings={"router_source": "fritzbox", "enable_geoip": False},
+    )
+
+    with patch.object(chat_tools, "query_loki", side_effect=fake_query):
+        sum_out = chat_tools.build_fritzbox_summary(fb_ctx, hours=24, include_geoip=False)
         assert sum_out["router"]["router_model"] == "FRITZ!Box 7530"
         assert len(sum_out["auth_anomalies"]) == 1
         assert sum_out["new_or_guest_devices"][0]["mac_vendor"] == "Espressif (IoT)"
 
-        monkeypatch.setattr(sys, "argv", ["query_pfsense_loki.py", "fritzbox-devices", "--hours", "168"])
-        mod.main()
-        dev_out = json.loads(capsys.readouterr().out)
+        dev_out = chat_tools.build_fritzbox_devices(fb_ctx, hours=168)
         assert dev_out["devices_count"] == 1
 
-        monkeypatch.setattr(sys, "argv", ["query_pfsense_loki.py", "fritzbox-exposure", "--hours", "168"])
-        mod.main()
-        exp_out = json.loads(capsys.readouterr().out)
+        exp_out = chat_tools.build_fritzbox_exposure(fb_ctx, hours=168)
         assert exp_out["events_count"] == 1
 
     # 3. Compose & Env template & Simulator
