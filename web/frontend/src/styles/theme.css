@@ -1,0 +1,293 @@
+@import "@fontsource/ibm-plex-sans/400.css";
+@import "@fontsource/ibm-plex-sans/500.css";
+@import "@fontsource/ibm-plex-sans/600.css";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/500.css";
+@import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+
+  --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --bg-canvas: #f3f5f7;
+  --bg-topbar: #ffffff;
+  --bg-sidebar: #f8f9fb;
+  --bg-surface: #ffffff;
+  --bg-surface-alt: #f4f6f8;
+  --bg-surface-hover: #eef2f6;
+  --bg-input: #ffffff;
+  --border-subtle: #dce1e7;
+  --border-strong: #c3cbd5;
+  --text-primary: #181c20;
+  --text-secondary: #535c67;
+  --text-muted: #7b8593;
+  --accent: #1d76b8;
+  --accent-hover: #17649d;
+  --accent-soft: rgba(29, 118, 184, 0.11);
+  --accent-contrast: #ffffff;
+
+  --status-ok: #229a5b;
+  --status-ok-soft: rgba(34, 154, 91, 0.12);
+  --status-warn: #c77d13;
+  --status-warn-soft: rgba(199, 125, 19, 0.12);
+  --status-crit: #cf3b46;
+  --status-crit-soft: rgba(207, 59, 70, 0.12);
+  --status-info: #1d76b8;
+  --status-info-soft: rgba(29, 118, 184, 0.12);
+
+  --chart-grid: #e3e8ee;
+  --chart-axis: #6b7480;
+  --shadow-popover: 0 8px 24px rgba(15, 23, 42, 0.14);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-canvas: #17191a;
+  --bg-topbar: #202325;
+  --bg-sidebar: #1f2224;
+  --bg-surface: #25282b;
+  --bg-surface-alt: #2b2e32;
+  --bg-surface-hover: #303439;
+  --bg-input: #1d2022;
+  --border-subtle: #34383d;
+  --border-strong: #464b52;
+  --text-primary: #e6e8eb;
+  --text-secondary: #989fa8;
+  --text-muted: #6f7680;
+  --accent: #3b99d4;
+  --accent-hover: #4ea9e3;
+  --accent-soft: rgba(59, 153, 212, 0.15);
+  --accent-contrast: #ffffff;
+
+  --status-ok: #38b874;
+  --status-ok-soft: rgba(56, 184, 116, 0.14);
+  --status-warn: #e09a2b;
+  --status-warn-soft: rgba(224, 154, 43, 0.15);
+  --status-crit: #e25560;
+  --status-crit-soft: rgba(226, 85, 96, 0.15);
+  --status-info: #4ea9e3;
+  --status-info-soft: rgba(78, 169, 227, 0.15);
+
+  --chart-grid: #303439;
+  --chart-axis: #8e96a0;
+  --shadow-popover: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  accent-color: var(--accent);
+}
+
+code,
+pre,
+.font-mono,
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+code,
+pre,
+.font-mono {
+  font-family: var(--font-mono);
+}
+
+/* Scrollbar styling aligned with color-scheme */
+:root {
+  scrollbar-color: var(--border-strong) var(--bg-canvas);
+}
+
+/* Native and modal scroll containment */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Semantic table container */
+.table-scroll-region {
+  overflow: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+}
+.table-scroll-region table {
+  border-collapse: separate;
+  border-spacing: 0;
+  width: 100%;
+}
+.table-scroll-region thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+}
+
+/* Native <details> disclosure styling */
+.xsm-details > summary {
+  list-style: none;
+  cursor: pointer;
+}
+.xsm-details > summary::-webkit-details-marker {
+  display: none;
+}
+.xsm-details::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+.xsm-details:not([open])::details-content {
+  block-size: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .xsm-details::details-content {
+    transition: block-size 0.2s ease-in-out, content-visibility 0.2s allow-discrete;
+  }
+}
+
+/* Theme-aligned <select> dropdowns (Modern Web Guidance: base-select + ::picker(select)) */
+.xsm-select option {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+@supports (appearance: base-select) {
+  .xsm-select,
+  .xsm-select::picker(select) {
+    appearance: base-select;
+  }
+
+  .xsm-select {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    height: 2rem;
+    min-width: 0;
+    max-width: 100%;
+    border-radius: 3px;
+    border: 1px solid var(--border-strong);
+    background-color: var(--bg-input);
+    padding: 0 0.625rem;
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.25;
+    color: var(--text-primary);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .xsm-select:hover:not(:disabled) {
+    border-color: var(--text-muted);
+    background-color: var(--bg-surface-alt);
+  }
+
+  .xsm-select:focus-visible,
+  .xsm-select:open {
+    border-color: var(--accent);
+    outline: none;
+    box-shadow: 0 0 0 1px var(--accent);
+  }
+
+  .xsm-select:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .xsm-select::picker-icon {
+    content: "";
+    width: 0.875rem;
+    height: 0.875rem;
+    flex-shrink: 0;
+    background-color: var(--text-secondary);
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat center / contain;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat center / contain;
+  }
+
+  .xsm-select:open::picker-icon {
+    transform: rotate(180deg);
+    background-color: var(--text-primary);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .xsm-select::picker-icon {
+      transition: transform 0.15s ease, background-color 0.15s ease;
+    }
+  }
+
+  .xsm-select::picker(select) {
+    margin-block: 4px;
+    padding: 4px;
+    border-radius: 4px;
+    border: 1px solid var(--border-strong);
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-popover);
+    max-height: 18rem;
+    overflow-y: auto;
+    font-family: var(--font-sans);
+    font-size: 13px;
+  }
+
+  .xsm-select option {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.375rem 0.5rem;
+    border-radius: 3px;
+    color: var(--text-primary);
+    background-color: transparent;
+    cursor: pointer;
+    font-size: 13px;
+    line-height: 1.35;
+  }
+
+  .xsm-select option:hover,
+  .xsm-select option:focus-visible {
+    background-color: var(--bg-surface-hover);
+    outline: none;
+  }
+
+  .xsm-select option:checked {
+    background-color: var(--accent-soft);
+    color: var(--text-primary);
+    font-weight: 500;
+  }
+
+  .xsm-select option:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .xsm-select option::checkmark {
+    order: 1;
+    margin-inline-start: auto;
+    content: "";
+    width: 0.875rem;
+    height: 0.875rem;
+    flex-shrink: 0;
+    background-color: var(--accent);
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E") no-repeat center / contain;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E") no-repeat center / contain;
+  }
+}

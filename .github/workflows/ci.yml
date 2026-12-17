@@ -31,17 +31,40 @@ jobs:
           cache-dependency-path: |
             pyproject.toml
             analyzer/requirements.txt
+            web/requirements.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r analyzer/requirements.txt pytest ruff
+          python -m pip install -r analyzer/requirements.txt -r web/requirements.txt pytest ruff
 
       - name: Run Ruff linter
-        run: ruff check analyzer fritzbox-collector hermes_skill scripts tests
+        run: ruff check analyzer fritzbox-collector shared web/backend scripts tests
 
       - name: Run Pytest unit & regression test suite
         run: pytest -v
+
+  web-frontend-build:
+    name: Web Frontend (TypeScript + Vite Build)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/frontend/package-lock.json
+
+      - name: Install & Build Frontend
+        working-directory: web/frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm run build
 
   validate-vector-and-docker:
     name: Validate Vector VRL & Docker Compose Build
@@ -58,14 +81,13 @@ jobs:
             timberio/vector:0.39.0-alpine \
             validate --no-environment /etc/vector/vector.yaml
 
-      - name: Validate docker-compose.yml and build Analyzer & FRITZ!Box images
+      - name: Validate docker-compose.yml (zero-config & with .env) and build images
         run: |
+          docker compose config -q
           cp .env.example .env
           docker compose config -q
-          docker compose --profile fritzbox config -q
           docker compose -f docker-compose.fritzbox.yml --env-file .env.fritzbox.example config -q
-          docker compose build analyzer
-          docker build -t fritzboxmon-collector-ci ./fritzbox-collector
+          docker compose build analyzer fritzbox-collector web
 
       - name: Validate QNAP Endpoint Agent Container Build
         run: docker build -f agent/Dockerfile.qnap agent

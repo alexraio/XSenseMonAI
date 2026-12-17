@@ -1,9 +1,7 @@
 # Environment & Secrets
 .env
-.env.local
-.env.*.local
-.env.fritzbox
-.env.fritzbox.*
+.env.*
+!.env.example
 !.env.fritzbox.example
 *.pem
 *.key
@@ -57,6 +55,13 @@ logs/
 *.sqlite
 *.sqlite3
 *.db
+*.db-wal
+*.db-shm
+.secret.key
+
+# Frontend (Node / Vite)
+web/frontend/node_modules/
+web/frontend/dist/
 
 # OS & Editor workspaces
 .DS_Store

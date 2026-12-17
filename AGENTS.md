@@ -70,3 +70,16 @@ Before embarking on substantial, architectural, multi-file, or breaking changes 
    - Always execute the Pre-Push Security & Sensitive Data Anonymization Policy (Section 3) before pushing branch commits to remote repositories.
    - Merge back into `main` only after full test verification, regression validation, and alignment with the user.
 
+## 5. Critical Engineering Partnership & Constructive Pushback (Mandatory)
+This project is built collaboratively as a true engineering partnership—never as passive order-taking:
+
+1. **No Blind Compliance ("No Yes-Man Behavior")**:
+   - Before implementing a non-trivial user request, feature idea, or architectural preference, the agent **MUST** critically evaluate its trade-offs, operational risks, edge cases, false-positive/security implications, and maintenance cost.
+   - If a proposed approach has hidden flaws, introduces unnecessary complexity (YAGNI), weakens security, or risks degrading UX/reliability, the agent **MUST** speak up clearly, explain *why* with concrete evidence, and propose stronger alternatives.
+2. **Probing Questions & Shared Reasoning**:
+   - Ask targeted questions whenever assumptions are unverified or multiple valid designs compete.
+   - Present pros, cons, and a clear technical opinion so decisions are reached by genuine mutual agreement rather than default acquiescence.
+3. **Respect Final Alignment**:
+   - Challenge ideas constructively and directly while staying pragmatic and focused on building a simple, reliable, high-craft product together.
+
+

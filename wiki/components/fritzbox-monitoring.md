@@ -29,7 +29,7 @@ The FRITZ!Box Standalone mode extends PfsenseMon to home networks using an **AVM
 3. **Analyzer, Suppression & Cross-Layer Correlation (`analyzer/src/`)**:
    - [`fritzbox_filter.py`](../../analyzer/src/fritzbox_filter.py) (`FritzBoxFilterEngine`) updates `DeviceIdentityStore`, keeps routine telemetry/baselines at `0` LLM tokens, enforces `onboarding` vs. `steady` thresholds, and integrates with [`known_fritzbox_rules.py`](../../analyzer/src/known_fritzbox_rules.py) (`config/known_fritzbox_rules.json` + UTC `time_window_utc` rules + Telegram JSON snippets).
    - [`ai_analyst.py`](../../analyzer/src/ai_analyst.py) and [`notifier.py`](../../analyzer/src/notifier.py) render FRITZ!OS-specific remediation and `[FritzBoxMon]` Telegram alerts, with optional zero-overhead `EndpointCorrelationEngine` compatibility (`{app="endpoint_audit"}`).
-4. **Grafana, Hermes & Isolated Testing**:
+4. **Grafana, XSenseBot & Isolated Testing**:
    - [`config/grafana/dashboard-fritzbox.json`](../../config/grafana/dashboard-fritzbox.json) visualizes alerts, category volume, and WAN throughput.
-   - [`hermes_skill/query_pfsense_loki.py`](../../hermes_skill/query_pfsense_loki.py) exposes `fritzbox-summary`, `fritzbox-devices`, and `fritzbox-exposure`.
+   - [`web/backend/chat_tools.py`](../../web/backend/chat_tools.py) exposes `get_fritzbox_summary`, `get_fritzbox_devices`, and `get_fritzbox_exposure` to the XSenseBot Web UI assistant.
    - [`docker-compose.fritzbox.yml`](../../docker-compose.fritzbox.yml) + [`.env.fritzbox.example`](../../.env.fritzbox.example) run an isolated stack on alternate ports (`3101`, `5143`, `5144`) using RFC 1918 (`192.168.178.1`) and RFC 5737 (`198.51.100.25`, `203.0.113.44`) test addresses.

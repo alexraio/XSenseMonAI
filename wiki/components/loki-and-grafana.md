@@ -57,4 +57,4 @@ timestamp: 2026-10-24T14:44:00Z
 - [Vector Syslog & VRL Pipeline](vector-pipeline.md)
 - [Cross-Platform Go Endpoint Agent](endpoint-agent.md)
 - [Python AI Analyzer & MiniMax Integration](ai-analyzer-minimax.md)
-- [Hermes Agent Interactive SOC Skill](hermes-agent-skill.md)
+- [XSenseMon Web UI & XSenseBot Assistant](web-ui-and-hot-reload.md)

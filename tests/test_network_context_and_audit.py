@@ -1,8 +1,7 @@
-"""Tests for network topology context, pfSense rule decoding, OUI lookup, and multi-day Hermes audits."""
+"""Tests for network topology context, pfSense rule decoding, OUI lookup, and multi-day SOC tool audits."""
 
 from __future__ import annotations
 
-import importlib.util
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,6 +9,8 @@ from typing import Any
 from unittest.mock import patch
 
 import httpx
+from backend import chat_tools
+from runtime_store import RuntimeStore
 from src.config import AppConfig
 from src.filter_engine import ZeroTokenFilterEngine
 from src.loki_client import LokiClient
@@ -24,15 +25,6 @@ from src.network_context import (
 from src.notifier import TelegramNotifier
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-
-
-def _load_hermes_module() -> Any:
-    skill_path = REPO_ROOT / "hermes_skill" / "query_pfsense_loki.py"
-    spec = importlib.util.spec_from_file_location("query_pfsense_loki_ctx", skill_path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def test_parse_interface_context_and_subnet_detection() -> None:
@@ -294,11 +286,23 @@ def test_telegram_notifier_renders_flow_details_and_badges(tmp_path: Path) -> No
     assert "Target=pfSense Gateway" in raw_msg
 
 
-def test_hermes_skill_per_tier_summary_inspect_ip_and_grouped_outbound(capsys: Any) -> None:
-    """Verify Hermes CLI issues per-tier queries in summary and enriches inspect-ip & outbound."""
-    mod = _load_hermes_module()
+def test_chat_tools_per_tier_summary_inspect_ip_and_grouped_outbound(tmp_path: Path) -> None:
+    """Verify chat_tools issues per-tier queries in summary and enriches inspect_ip & outbound."""
     iface_ctx = "igb1:LAN:192.168.10.0/24,igb0:WAN:192.168.1.0/24"
     gw_ips = "192.168.10.1"
+    store = RuntimeStore(tmp_path / "db.sqlite")
+    ctx = chat_tools.ChatToolContext(
+        store=store,
+        loki_url="http://loki:3100",
+        config_dir=tmp_path,
+        analyzer_state_dir=tmp_path,
+        raw_settings={
+            "pfsense_interface_context": iface_ctx,
+            "pfsense_gateway_ips": gw_ips,
+            "enable_geoip": False,
+            "enable_ptr_fallback": False,
+        },
+    )
 
     dhcp_rec = {
         "security_tier": "tier_0_dhcp_identity",
@@ -355,7 +359,15 @@ def test_hermes_skill_per_tier_summary_inspect_ip_and_grouped_outbound(capsys: A
 
     queries_seen: list[str] = []
 
-    def fake_query_loki(_url: str, logql: str, hours: int = 24, limit: int = 2000) -> list[dict[str, Any]]:
+    def fake_query_loki(
+        _url: str,
+        logql: str,
+        *,
+        hours: int = 24,
+        limit: int = 2000,
+        start_ns: int | None = None,
+        end_ns: int | None = None,
+    ) -> list[dict[str, Any]]:
         queries_seen.append(logql)
         if 'security_tier="tier_0_dhcp_identity"' in logql:
             return [dhcp_rec]
@@ -373,43 +385,28 @@ def test_hermes_skill_per_tier_summary_inspect_ip_and_grouped_outbound(capsys: A
             return [dhcp_rec]
         return []
 
-    with patch.object(mod, "query_loki", side_effect=fake_query_loki):
-        mod.cmd_summary(
-            "http://loki:3100",
+    with patch.object(chat_tools, "query_loki", side_effect=fake_query_loki):
+        summary_out = chat_tools.build_pfsense_summary(
+            ctx,
             hours=120,
-            enrich_geoip=False,
-            interface_context=iface_ctx,
-            gateway_ips=gw_ips,
+            include_geoip=False,
         )
-        summary_out = json.loads(capsys.readouterr().out)
-
-        mod.cmd_inspect_ip(
-            "http://loki:3100",
-            "10.0.0.99",
+        inspect_out = chat_tools.build_inspect_ip(
+            ctx,
+            ip="10.0.0.99",
             hours=168,
-            enrich_geoip=False,
-            interface_context=iface_ctx,
-            gateway_ips=gw_ips,
+            include_geoip=False,
         )
-        inspect_out = json.loads(capsys.readouterr().out)
-
-        mod.cmd_inspect_ip(
-            "http://loki:3100",
-            "192.168.10.25",
+        inspect_nas_out = chat_tools.build_inspect_ip(
+            ctx,
+            ip="192.168.10.25",
             hours=168,
-            enrich_geoip=False,
-            interface_context=iface_ctx,
-            gateway_ips=gw_ips,
+            include_geoip=False,
         )
-        inspect_nas_out = json.loads(capsys.readouterr().out)
-
-        mod.cmd_outbound(
-            "http://loki:3100",
+        outbound_out = chat_tools.build_outbound_anomalies(
+            ctx,
             hours=120,
-            interface_context=iface_ctx,
-            gateway_ips=gw_ips,
         )
-        outbound_out = json.loads(capsys.readouterr().out)
 
     # Verify per-tier queries in cmd_summary (no single unfiltered {app="pfsense"} call)
     assert len([q for q in queries_seen[:5] if "security_tier=" in q]) == 5

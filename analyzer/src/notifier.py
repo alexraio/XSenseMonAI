@@ -5,10 +5,13 @@ from __future__ import annotations
 import html
 import logging
 import re
+from collections.abc import Sequence
+from typing import Protocol
 
 import httpx
 
 from .config import AppConfig
+from .email_notifier import EmailNotifier
 from .known_endpoint_rules import build_endpoint_rule_suggestions
 from .known_flows import build_flow_suggestions
 from .known_fritzbox_rules import build_fritzbox_rule_suggestions
@@ -63,7 +66,10 @@ class TelegramNotifier:
 
     @property
     def is_configured(self) -> bool:
-        return bool(self.config.telegram_bot_token and self.config.telegram_chat_id)
+        return (
+            self.config.telegram_enabled
+            and bool(self.config.telegram_bot_token and self.config.telegram_chat_id)
+        )
 
     def _resolve_chat_id(self, client: httpx.Client) -> str:
         """Return a valid numeric chat_id, auto-discovering via getUpdates if a bot username was provided."""
@@ -343,6 +349,9 @@ class TelegramNotifier:
         evaluation: FilterEvaluationResult,
     ) -> bool:
         """Format and deliver an AI-generated security report via Telegram."""
+        if not self.config.telegram_enabled:
+            logger.info("Telegram notifications disabled (Web UI-only mode); report stored in Loki/SQLite.")
+            return False
         if not self.is_configured:
             logger.warning("Telegram credentials not configured; skipping notification.")
             return False
@@ -473,6 +482,9 @@ class TelegramNotifier:
 
     def send_onboarding_graduation_notice(self, duration_hours: int) -> bool:
         """Send a one-time Telegram notification when the onboarding window completes."""
+        if not self.config.telegram_enabled:
+            logger.info("Telegram notifications disabled (Web UI-only mode); skipping graduation notice.")
+            return False
         if not self.is_configured:
             logger.warning("Telegram credentials not configured; skipping graduation notice.")
             return False
@@ -541,4 +553,91 @@ class TelegramNotifier:
         except httpx.HTTPError as exc:
             logger.error("Failed to send Telegram alert: %s", exc)
             return False
+
+
+class NotificationChannel(Protocol):
+    """Protocol implemented by all alert delivery channels."""
+
+    @property
+    def is_configured(self) -> bool: ...
+
+    def send_ai_report(
+        self,
+        report: AISecurityReport,
+        evaluation: FilterEvaluationResult,
+    ) -> bool: ...
+
+    def send_raw_fallback_alert(
+        self,
+        evaluation: FilterEvaluationResult,
+        error_reason: str,
+    ) -> bool: ...
+
+    def send_onboarding_graduation_notice(self, duration_hours: int) -> bool: ...
+
+
+class NotificationDispatcher:
+    """Multi-channel dispatcher delivering alerts independently across enabled channels."""
+
+    def __init__(self, channels: Sequence[NotificationChannel]) -> None:
+        self.channels: list[NotificationChannel] = list(channels)
+
+    @classmethod
+    def from_config(cls, config: AppConfig) -> NotificationDispatcher:
+        return cls([TelegramNotifier(config), EmailNotifier(config)])
+
+    @property
+    def is_configured(self) -> bool:
+        return any(ch.is_configured for ch in self.channels)
+
+    def send_ai_report(
+        self,
+        report: AISecurityReport,
+        evaluation: FilterEvaluationResult,
+    ) -> bool:
+        any_sent = False
+        for channel in self.channels:
+            try:
+                if channel.send_ai_report(report, evaluation):
+                    any_sent = True
+            except Exception as exc:  # noqa: BLE001
+                logger.error(
+                    "Unexpected error in notification channel %s: %s",
+                    type(channel).__name__,
+                    exc,
+                )
+        return any_sent
+
+    def send_raw_fallback_alert(
+        self,
+        evaluation: FilterEvaluationResult,
+        error_reason: str,
+    ) -> bool:
+        any_sent = False
+        for channel in self.channels:
+            try:
+                if channel.send_raw_fallback_alert(evaluation, error_reason):
+                    any_sent = True
+            except Exception as exc:  # noqa: BLE001
+                logger.error(
+                    "Unexpected error in fallback notification channel %s: %s",
+                    type(channel).__name__,
+                    exc,
+                )
+        return any_sent
+
+    def send_onboarding_graduation_notice(self, duration_hours: int) -> bool:
+        any_sent = False
+        for channel in self.channels:
+            try:
+                if channel.send_onboarding_graduation_notice(duration_hours):
+                    any_sent = True
+            except Exception as exc:  # noqa: BLE001
+                logger.error(
+                    "Unexpected error in graduation notification channel %s: %s",
+                    type(channel).__name__,
+                    exc,
+                )
+        return any_sent
+
 

@@ -33,7 +33,7 @@ wiki/
 │   ├── vector-pipeline.md
 │   ├── loki-and-grafana.md
 │   ├── ai-analyzer-minimax.md
-│   └── hermes-agent-skill.md
+│   └── web-ui-and-hot-reload.md
 ├── runbooks/                        # Operational & testing procedures
 │   └── pfsense-and-e2e-testing.md
 └── raw/                             # Immutable raw logs, test outputs & reference snapshots

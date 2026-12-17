@@ -12,7 +12,9 @@ tags:
   - geoip
   - telegram
   - analyzer
-timestamp: 2026-10-25T09:25:00Z
+  - anonymization
+  - privacy-audit
+timestamp: 2026-12-16T19:50:00Z
 ---
 
 # Python AI Analyzer, Multi-Provider LLM & GeoIP Enrichment
@@ -23,13 +25,15 @@ The `pfsensemon-analyzer` container (`analyzer/`) is the brain of **PfsenseMon**
 
 ## 1. Module Architecture (`analyzer/src/`)
 
-- [`config.py`](../../analyzer/src/config.py) (`AppConfig`): Loads `.env` settings, resolves `LLM_PROVIDER` (`anthropic`, `ollama`, `openai`, `openrouter`), normalizes base URLs via `normalize_anthropic_base_url()` and `normalize_openai_base_url()`, and detects local endpoints via `is_local_endpoint()`.
+- [`config.py`](../../analyzer/src/config.py) (`AppConfig`): Loads `.env` settings, resolves `LLM_PROVIDER` (`anthropic`, `ollama`, `openai`, `openrouter`), normalizes base URLs via `normalize_anthropic_base_url()` and `normalize_openai_base_url()`, detects local endpoints via `is_local_endpoint()` (including RFC 1918, `.home.arpa`, and RFC 6598 Tailscale CGNAT), and exposes `is_cloud_llm` / `should_anonymize_cloud_data`.
+- [`anonymizer.py`](../../analyzer/src/anonymizer.py) (`AnonymizationSession`, `StreamingDeanonymizer`): Bidirectional cloud privacy proxy replacing local IPs (`LAN-IP-n`), internal CIDRs (`SUBNET-n`), own public WAN IPs (`WAN-IP-n`), hostnames/local FQDNs (`HOST-n`), MACs (`MAC-n`), WWNs (`WWN-n`), emails (`EMAIL-n`), and non-system local usernames/home paths (`USER-n`) outbound while restoring real values locally.
 - [`models.py`](../../analyzer/src/models.py): Pydantic v2 models (`NormalizedLogEvent`, `GeoIPInfo`, `FilterEvaluationResult`, `AISecurityReport`).
 - [`loki_client.py`](../../analyzer/src/loki_client.py) (`LokiClient`): Queries Loki (`query_range`) and pushes AI reports back (`push`).
 - [`filter_engine.py`](../../analyzer/src/filter_engine.py) (`ZeroTokenFilterEngine`, `DeduplicationCache`): Threshold evaluation and persistent TTL anti-spam cache.
 - [`geoip.py`](../../analyzer/src/geoip.py) (`resolve_geoip_batch`, `enrich_evaluation_with_geoip`): Post-filter batch GeoIP/ASN lookup (`country`, `country_code`, `city`, `isp`, `asn`) triggered only when `should_invoke_ai == True` and `ENABLE_GEOIP=true`.
 - [`ai_analyst.py`](../../analyzer/src/ai_analyst.py) (`AnthropicSOCAnalyst` / `SOCAnalyst`, `LLMResponseError`): Multi-provider LLM client with exponential backoff, `<think>...</think>` reasoning tag stripping, fail-fast rejection of empty/truncated reasoning responses, and structured JSON extraction.
-- [`notifier.py`](../../analyzer/src/notifier.py) (`TelegramNotifier`): Sends HTML-formatted Telegram alerts with automatic numeric `chat_id` discovery via `getUpdates`, inline GeoIP/ASN labels (`DE · Hetzner · AS24940`), and raw fallback alerts if the LLM API is unreachable.
+- [`notifier.py`](../../analyzer/src/notifier.py) (`TelegramNotifier`, `NotificationDispatcher`): Sends HTML-formatted Telegram alerts with automatic numeric `chat_id` discovery via `getUpdates`, inline GeoIP/ASN labels (`DE · Hetzner · AS24940`), and raw fallback alerts if the LLM API is unreachable; fans out alerts independently across enabled notification channels (`TelegramNotifier` + `EmailNotifier`).
+- [`email_notifier.py`](../../analyzer/src/email_notifier.py) (`EmailNotifier`, `SMTPSettings`, `send_smtp_message`): Zero-dependency stdlib SMTP notification client supporting `STARTTLS` (`587`), `SSL/TLS` (`465`), and unauthenticated LAN relays (`25`), responsive HTML + plain-text multipart report templates, `EMAIL_MIN_SEVERITY` filtering (`INFO`/`WARNING`/`CRITICAL`), multi-recipient delivery, and strict CR/LF header injection validation.
 - [`scheduler.py`](../../analyzer/src/scheduler.py) (`plan_analysis_windows`, `SchedulerState`, `ModeResolution`): Wall-clock window planning with a persisted cursor (`scheduler_state.json`) that backfills windows missed while the Docker host was suspended, plus automatic `onboarding` $\rightarrow$ `steady` lifecycle resolution (`resolve_active_mode`).
 - [`log_redaction.py`](../../analyzer/src/log_redaction.py) (`configure_logging`, `SecretRedactingFilter`, `mask_identifier`): Root logging setup that scrubs Telegram bot tokens and configured API keys from every log record and silences `httpx`/`httpcore` request logs.
 - [`network_context.py`](../../analyzer/src/network_context.py) (`parse_interface_context`, `format_rule_tracker`, `is_ip_outside_subnet`, `is_gateway_ip`, `lookup_mac_vendor`): Enriches Tier 1/Tier 2 summaries with interface roles/CIDRs (`PFSENSE_INTERFACE_CONTEXT`), built-in pfSense `rule_tracker` decoding (e.g., `1000000103` → *Default deny IPv4*), out-of-subnet source detection (e.g., transient VPN client or mobile handover packets), gateway target attribution (`PFSENSE_GATEWAY_IPS` + syslog sender `host`), and offline IEEE OUI / LAA randomized MAC labeling.
@@ -69,6 +73,15 @@ The `pfsensemon-analyzer` container (`analyzer/`) is the brain of **PfsenseMon**
 
 ---
 
+## 3b. Bidirectional Cloud LLM Data Anonymization (`analyzer/src/anonymizer.py`)
+
+- Enabled by default (`LLM_ANONYMIZE_CLOUD_DATA=true`, controlled via the Web UI **Anonymize Data (Cloud Models)** switch) and **automatically bypassed** when targeting a local LLM endpoint (`ollama`, `localhost`, `host.docker.internal`, RFC 1918, `.local`/`.lan`/`.home.arpa`, or RFC 6598 Tailscale CGNAT).
+- **Outbound Masking**: Creates an ephemeral `AnonymizationSession` per cycle pre-seeded from `dhcp_leases.json`, suppression rules, gateways, and configured emails, masking private/LAN IPs (`LAN-IP-1`), internal CIDRs (`SUBNET-1`), own public WAN IP (`WAN-IP-1`), hostnames/local domains (`HOST-1`), MACs (`MAC-1`), WWNs (`WWN-1`), emails (`EMAIL-1`), and non-system usernames/home paths (`USER-1`), while preserving external attacker/destination public IPs, GeoIP/ASN metadata, MAC OUI vendors, interface role labels, and OS system accounts (`root`, `admin`, `SYSTEM`).
+- **Local Restoration**: `AnthropicSOCAnalyst.analyze()` restores all placeholders across `title`, `executive_summary`, `key_findings`, `recommended_actions`, and `suspicious_ips` before persisting to Loki/SQLite (with `anonymized=True` and a cross-linked `privacy_audit_id`) or delivering via Telegram/Email.
+- **Privacy Audit Trail**: Records each Analyzer cycle in `llm_privacy_audit` (`anonymized`, `unmasked`, or `local`) with SHA-256 hash, category counts, and sanitized payload snapshot (stored exclusively when `privacy_status == "anonymized"`, capped at 32 KB and pruned after `PRIVACY_AUDIT_RETENTION_DAYS`, default `90`).
+
+---
+
 ## 4. Telegram `chat_id` Auto-Discovery
 
 If `TELEGRAM_CHAT_ID` is initially set to a non-numeric string (such as the bot's username `demo_pfsense_bot`), `TelegramNotifier._resolve_chat_id()` calls `https://api.telegram.org/bot<TOKEN>/getUpdates` to automatically resolve the user's numeric `chat_id` (e.g., `123456789`).
@@ -93,8 +106,8 @@ The daemon now:
 ## 6. Log Hygiene & Secret Redaction
 
 - `httpx`/`httpcore` loggers are set to `WARNING`: their INFO request lines embedded the full Telegram Bot API URL (`/bot<TOKEN>/sendMessage`).
-- A handler-level `SecretRedactingFilter` replaces any Telegram-token-shaped string and the configured `TELEGRAM_BOT_TOKEN` / LLM API keys (≥ 12 chars) with `<REDACTED>` in messages **and** tracebacks.
-- Delivery confirmations mask the chat ID (`******789`).
+- A handler-level `SecretRedactingFilter` replaces any Telegram-token-shaped string and the configured `TELEGRAM_BOT_TOKEN`, `SMTP_PASSWORD`, and LLM API keys (≥ 12 chars) with `<REDACTED>` in messages **and** tracebacks.
+- Delivery confirmations mask the Telegram chat ID (`******789`) and recipient email addresses (`a***@example.com`).
 - The Zero-Token skip message reports the configured provider (`Skipping LLM call (provider=openai, 0 tokens spent)`) instead of always mentioning Anthropic.
 
 ---

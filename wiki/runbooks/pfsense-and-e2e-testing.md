@@ -38,7 +38,7 @@ Activate the `uv` virtual environment and run the unit & regression test suite (
 
 ```bash
 source .venv/bin/activate
-ruff check analyzer hermes_skill scripts tests
+ruff check analyzer fritzbox-collector shared web/backend scripts tests
 pytest -v
 ```
 

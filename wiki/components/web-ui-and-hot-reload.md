@@ -1,0 +1,81 @@
+---
+type: Component
+title: XSenseMon Web UI & Zero-Docker-Socket Hot-Reload Control Plane
+description: Dedicated FastAPI + React/TypeScript Web UI providing first-run Admin bootstrap, guided auto-discovery wizard (including pfSense + upstream FRITZ!Box Double-NAT DMZ), encrypted SQLite runtime configuration, and automatic hot-reload across Vector, Analyzer, and FRITZ!Box Collector.
+resource: web/backend/app.py
+tags:
+  - web-ui
+  - fastapi
+  - react
+  - hot-reload
+  - sqlite
+  - autodiscovery
+  - anonymization
+  - privacy-audit
+timestamp: 2026-12-16T19:50:00Z
+---
+
+# XSenseMon Web UI & Zero-Docker-Socket Hot-Reload Control Plane
+
+The **XSenseMon** Web UI (`web/`) provides a clean, utilitarian control plane inspired by Xormon and TrueNAS so non-expert users can deploy, bootstrap, configure, and monitor the stack from a browser with zero manual `.env` editing or container restarts.
+
+## Architecture & Hot-Reload Flow
+
+1. **Shared Encrypted SQLite Runtime Store ([`shared/runtime_store/`](../../shared/runtime_store/db.py))**:
+   - Stored in `/app/data/xsensemon.db` (SQLite WAL mode) with deterministic non-root UID/GID `10001:10001` shared across `web`, `analyzer`, and `fritzbox-collector`.
+   - Secrets (`ANTHROPIC_API_KEY`, `LLM_API_KEY`, `TELEGRAM_BOT_TOKEN`, `SMTP_PASSWORD`, `FRITZBOX_PASSWORD`, `ENDPOINT_INGEST_TOKEN`, `FRITZBOX_INGEST_TOKEN`) are encrypted at rest using Fernet (`SecretBox` with `0600` `/app/data/.secret.key`) and masked in all API responses.
+   - Every configuration change atomically increments `config_version` and records an audit entry.
+
+2. **Vector Live Pipeline Reload ([`vector_renderer.py`](../../shared/runtime_store/vector_renderer.py))**:
+   - `config/vector/vector.yaml` remains untouched as the canonical template.
+   - Whenever Vector-facing settings change (`PFSENSE_WAN_INTERFACES`, `WHITELIST_OUTBOUND_PORTS`, or ingest tokens), `web` atomically renders `/app/runtime/vector.yaml` via `.vector.yaml.tmp` + `fsync` + `os.replace`.
+   - `vector` runs with `--watch-config --config-dir /etc/vector/runtime`, picking up changes via `SIGHUP` in under 1 second without Docker socket access.
+
+3. **Service Hot-Reload & Standby States**:
+   - [`analyzer/src/main.py`](../../analyzer/src/main.py) and [`fritzbox-collector/fritzbox_collector/main.py`](../../fritzbox-collector/fritzbox_collector/main.py) poll `config_version` every 2–3 seconds, hot-reload `AppConfig` / `CollectorConfig`, report live heartbeats + `applied_config_version`, and enter `waiting_setup` or `standby` cleanly when idle.
+   - `analyzer` also polls `manual_triggers` so administrators can run an immediate analysis cycle from the Dashboard.
+
+4. **Web Server & Dual HTTP/HTTPS Listeners ([`web/backend/server.py`](../../web/backend/server.py))**:
+   - Serves FastAPI REST APIs and the compiled Vite + React + TypeScript + Tailwind SPA (`web/frontend/dist/`) on **HTTP `8080`** and optional **HTTPS `8443`** using a persisted self-signed X.509 certificate ([`tls.py`](../../web/backend/tls.py)).
+   - Authentication uses `scrypt` password hashes, `HttpOnly` `SameSite=Lax` session cookies (with dynamic `Secure` flag on HTTPS), `admin`/`readonly` RBAC, personal Bearer API keys (`xsm_...`), Origin/Referer CSRF protection, and per-IP login rate limiting.
+
+## Guided Setup Wizard & Double-NAT DMZ Handling
+
+- **1-Click `.env` Migration**: Detects existing `.env` variables passed via Compose (`required: false`) and offers 1-click import without exposing plaintext secrets.
+- **Dashboard Telemetry Volume (`loki_reader.py`, `DashboardPage.tsx`)**:
+  - `fetch_dashboard_overview()` keys hourly buckets by full UTC ISO hour timestamp (`timestamp`) rather than `HH:00` strings so 24h and 72h ranges remain strictly chronological without wrap-around collisions, while the React Recharts `AreaChart` formats ticks and tooltip ranges in the browser's local timezone.
+- **Router & Double-NAT DMZ Discovery ([`discovery_service.py`](../../web/backend/discovery_service.py), [`loki_reader.py`](../../web/backend/loki_reader.py))**:
+  - Passive Loki `{app="pfsense"}` inspection discovers gateway IPs, interfaces, and RFC1918 WAN traffic patterns, while probing an optional upstream FRITZ!Box (`192.168.178.1`).
+  - When pfSense sits behind an upstream FRITZ!Box in DMZ (`pfsense_double_nat_dmz=true`), `router_source` stays `pfsense`, `<wan_iface>:WAN:<dmz_subnet>` context is preserved, and `fritzbox-collector` remains in **Standby**.
+- **LLM, Telegram & Email (SMTP) Auto-Discovery**: Probes local Ollama (`11434`) and LM Studio (`1234`), validates cloud/local LLM connections, verifies Telegram bots + `/getUpdates` `chat_id`, and configures optional SMTP email alerts (`STARTTLS`/`SSL`/LAN relay, provider presets, `POST /api/discovery/email/test`, and severity threshold filtering) while still supporting **Web UI-only** operation when notifications are disabled.
+
+## Milestone 2 Operations (Rules, Reports Suppress, Network & Event Explorer)
+
+- **Suppression Rules CRUD & Rule Advisor ([`rules.py`](../../web/backend/routers/rules.py), `RulesPage.tsx`, `RuleEditorModal.tsx`)**:
+  - `web/Dockerfile` copies `analyzer/src/` so `KnownFlowsStore`, `KnownEndpointRulesStore`, and `KnownFritzBoxRulesStore` remain single-source-of-truth across API and analyzer (`config/known_*.json`).
+  - Supports toggling enabled state, creating/editing (`PUT /api/rules/{kind}/{rule_id}` replacing stale selector-hashed IDs atomically)/deleting rules with catch-all wildcard rejection (`HTTP 400`), viewing read-only inline `WHITELIST_FLOWS` entries, and updating Global Whitelists (`PUT /api/rules/whitelists` with Vector reload for outbound ports).
+  - **Rule Advisor (`GET /api/rules/suggestions?hours=24|168`)**: Aggregates unsuppressed candidates across Known Flows, Endpoint Rules, and FRITZ!Box Rules from recent Loki telemetry + AI reports, surfacing broad-wildcard warnings and opening the **Review & Edit** modal (`RuleEditorModal`) so no rule is saved blindly.
+- **Review, Suppress & On-Demand Email from Reports ([`reports.py`](../../web/backend/routers/reports.py), `ReportsPage.tsx`)**:
+  - `ai_reports.suggested_rules_json` (migrated idempotently in `RuntimeStore._init_schema()`) stores deterministic suggestions built by [`analyzer/src/main.py`](../../analyzer/src/main.py). Admins review and adjust fields in `RuleEditorModal` (including draft/disabled mode) before persisting via `POST /api/reports/{id}/suppress`.
+  - Admins can also forward any stored report on demand via `POST /api/reports/{id}/email` (`Send via Email` modal) to default or custom comma-separated recipients with full audit logging (`report.send_email`).
+- **Network Inventory, Endpoint Enrollment & Event Explorer ([`network.py`](../../web/backend/routers/network.py), `NetworkPage.tsx`)**:
+  - Reads `analyzer_state:/app/analyzer_state:ro` (`dhcp_leases.json`) combined with bounded Loki queries, fast parallel TTL-cached Reverse DNS (`PTR`) fallback (`0.5s` deadline), MAC OUI vendor enrichment, and `pfsense_interface_context` subnet mapping for LAN device discovery.
+  - Exposes connected `pfsensemon-agent` health (`online`/`stale`/`offline`), admin-only token reveal/rotation + per-OS installer snippets, and allowlisted LogQL Event Explorer search (with clean DHCP/auth formatting and Review & Suppress rule creation).
+
+
+## XSenseBot AI Assistant & Native Read-Only SOC Tool Layer
+
+- **Floating Xbot-Style Widget ([`ChatWidget.tsx`](../../web/frontend/src/components/chat/ChatWidget.tsx), [`ChatMarkdown.tsx`](../../web/frontend/src/components/chat/ChatMarkdown.tsx))**:
+  - Mounted persistently in [`App.tsx`](../../web/frontend/src/App.tsx) (bottom-right floating launcher expanding to compact `420px` or `740px` panel) using Dark/Light CSS tokens and XSS-safe pure-React Markdown rendering.
+  - Provides live SSE streaming with collapsible tool-call indicators, Stop abort control, dynamic suggested prompts, `?` capabilities overview, SQLite-backed `History` / `New chat`, and `+ Add object` context chips (Network Devices, Endpoint Agents, AI Reports).
+- **Native Read-Only Tool Layer ([`chat_tools.py`](../../web/backend/chat_tools.py))**:
+  - Replaces the retired external Hermes CLI by providing 12 strictly read-only tools dynamically filtered by `router_source`: pfSense (`get_pfsense_summary` with backward Tier 3 pagination + GeoIP/ASN, `inspect_ip`, `get_outbound_anomalies`), FRITZ!Box (`get_fritzbox_summary`, `get_fritzbox_devices`, `get_fritzbox_exposure`), and cross-cutting tools (`get_endpoint_agents`, `get_endpoint_audit_summary`, `list_network_devices`, `list_active_suppression_rules`, `get_ai_reports`, and secret-free `get_system_status`), with a `12,000`-character payload budget.
+- **Multi-Provider Streaming Engine & Settings ([`chat_engine.py`](../../web/backend/chat_engine.py), [`chat.py`](../../web/backend/routers/chat.py))**:
+  - Supports Anthropic/MiniMax `/v1/messages` (`tool_use`, omitting `temperature` for MiniMax and dropping `thinking` blocks) and OpenAI-compatible `/chat/completions` (`tool_calls` with stateful `<think>` stripping and HTTP 400 unsupported-tool detection).
+  - Inherits Analyzer LLM settings by default or uses an independent Fernet-encrypted Assistant LLM configuration (`chat_use_custom_llm`, tested via `POST /api/discovery/chat-llm/test`), gated by `chat_enabled`, `chat_allow_readonly` RBAC, per-user rate limiting (`20` req / `5` min), and 30-session auto-pruning in `chat_sessions` / `chat_messages`.
+- **Bidirectional Cloud Privacy Proxy & UI Controls ([`anonymizer.py`](../../analyzer/src/anonymizer.py), `SettingsPage.tsx`, `WizardPage.tsx`, `ChatWidget.tsx`, `ReportsPage.tsx`)**:
+  - Controlled globally by `llm_anonymize_cloud_data` (default `true`, exposed in **Settings → AI Engine**, **Setup Wizard Step 3**, and `GET /api/chat/config` with live `Active (Cloud)` / `Bypassed (Local LLM)` status badges, even in hybrid Analyzer-cloud + Assistant-local setups).
+  - For cloud XSenseBot sessions, user prompts, history, attached objects, and tool outputs are anonymized outbound (`LAN-IP-n`, `WAN-IP-n`, `SUBNET-n`, `HOST-n`, `MAC-n`, `WWN-n`, `EMAIL-n`, `USER-n`), tool arguments are restored locally before `execute_tool()`, and `StreamingDeanonymizer` restores split placeholders in real time across SSE deltas so UI traces, saved SQLite messages, and `ai_reports` (tagged with an `Anonymized` badge) always display real values.
+  - **Per-Message Status & Security Auditing Privacy Log ([`privacy_audit.py`](../../web/backend/routers/privacy_audit.py), `PrivacyAuditPayloadModal.tsx`)**:
+    - Persists `privacy_status` (`anonymized` | `unmasked` | `local`), `anonymization_summary`, and `privacy_audit_id` on every `chat_messages` assistant row, showing live/historical per-message pills and an admin-only `Inspect payload` modal in both XSenseBot and AI Reports.
+    - Stores all LLM calls in SQLite `llm_privacy_audit` (retaining the 32 KB sanitized payload snapshot exclusively for `anonymized` cloud calls and never storing real mapping tables or unmasked payloads), exposed in **Settings → Privacy Audit** with compliance KPIs, configurable `privacy_audit_retention_days` (`1–3650`, default `90`), manual prune, and admin-only JSON/CSV auditor exports.

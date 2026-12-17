@@ -49,6 +49,7 @@ While XSenseMonAI was born with deep, native integration for **pfSense** and **O
   - **OpenAI Strict Structured Output (`json_schema`)**: Enforces 100% schema compliance for local engines (LM Studio v0.3+, vLLM, OpenAI), eliminating formatting hallucinations, with automatic graceful fallback.
   - **Reasoning Tag Stripping**: Automatically purges `<think>...</think>` blocks emitted by reasoning models (DeepSeek-R1, Qwen 3.5, etc.) before parsing.
 - **Post-Filter GeoIP & ASN Enrichment**: Automatically enriches anomalous external IPs with **Country, City, ISP, and ASN** metadata only when an alert triggers (`ENABLE_GEOIP=true`), injecting rich geographical context into the LLM prompt and Telegram alerts.
+- **Bidirectional Cloud LLM Data Anonymization**: Enabled by default (`LLM_ANONYMIZE_CLOUD_DATA=true` / **Settings → AI Engine → Anonymize Data (Cloud Models)**), automatically masking private IPs (`LAN-IP-n`), internal CIDRs (`SUBNET-n`), own WAN IP (`WAN-IP-n`), hostnames (`HOST-n`), MACs (`MAC-n`), WWNs (`WWN-n`), emails (`EMAIL-n`), and local usernames (`USER-n`) before sending data to cloud LLMs, and transparently restoring real values locally in AI reports and XSenseBot responses (automatically bypassed on local LLMs).
 - **Anti-Spam Deduplication, Telegram Auto-Discovery & Raw Fallback**: Suppresses repeated alerts for the same ongoing scanner (configurable TTL cooldown), automatically discovers your numeric Telegram `chat_id` via `getUpdates` when you press `/start` on your bot, and sends a raw statistical Telegram alert if the AI engine is temporarily unreachable.
 - **Hermes Agent SOC Integration**: Includes a zero-dependency Python CLI tool and `SKILL.md` for your isolated Ubuntu **Hermes Agent**, enabling on-demand conversational threat hunting over Loki (`TCP 3100`).
 - **Cross-Platform Endpoint Auditing Agent (`agent/`) & Cross-Layer Correlation**: Pure-Go (`CGO_ENABLED=0`) static agent for **macOS**, **Linux**, **QNAP NAS**, and **Windows** (with OS service installers under `agent/install/` and multi-OS CI builds) shipping gzipped JSON batches over `TCP 5142` with Bearer auth, `balanced`/`minimal` privacy profiles, circular disk buffering, and deterministic Zero-Token firewall↔process attribution inside the unified Python AI Analyzer. See [`agent/README.md`](agent/README.md).
@@ -58,6 +59,7 @@ While XSenseMonAI was born with deep, native integration for **pfSense** and **O
 
 ## Tech Stack
 
+- **Web Control Plane (`web/`)**: **FastAPI** + **React 19 / TypeScript / Vite / Tailwind CSS** (`http://<host>:8080` & optional self-signed HTTPS `:8443`), encrypted SQLite WAL runtime store (`shared/runtime_store/`), and zero-Docker-socket hot-reload (`Vector --watch-config` + live Python service reload)
 - **Log Ingestion & Edge Aggregation**: [Vector](https://vector.dev/) (`timberio/vector:0.39.0-alpine`) using VRL (Vector Remap Language)
 - **Log Storage**: [Grafana Loki](https://grafana.com/oss/loki/) (`grafana/loki:3.0.0`) with 30-day automatic TSDB retention
 - **Visualization**: Integrates as a Data Source into your **existing Grafana server** (pre-built dashboard included)
@@ -65,8 +67,8 @@ While XSenseMonAI was born with deep, native integration for **pfSense** and **O
 - **Supported LLM Runtimes**: LM Studio, Ollama, vLLM, OpenAI, MiniMax, Anthropic, OpenRouter
 - **Package & Environment Management**: [`uv`](https://docs.astral.sh/uv/), `pytest`, `ruff`
 - **CI/CD**: GitHub Actions (`.github/workflows/ci.yml`) validating Python 3.12/3.13, Vector VRL syntax, OKF Wiki integrity, and Docker builds
-- **Alerting**: Telegram Bot HTTP API + `[AI_REPORT]` stream ingestion back into Loki
-- **Interactive SOC Agent**: Hermes Agent custom skill (`hermes_skill/`)
+- **Alerting**: Telegram Bot HTTP API + optional SMTP Email (`STARTTLS`/`SSL`/LAN relay) + `[AI_REPORT]` stream ingestion back into Loki
+- **Interactive AI SOC Assistant (`XSenseBot`)**: Built-in floating read-only Web UI chatbot (`web/backend/chat_tools.py`, `web/backend/chat_engine.py`, `ChatWidget.tsx`) with SSE streaming, SQLite history, object attachments, and optional separate LLM provider configuration
 
 ---
 
@@ -81,7 +83,7 @@ flowchart LR
     PY -->|Only on Threshold Breach| LLM["AI SOC Analyst<br/>(Local LM Studio / Ollama / Cloud MiniMax / Claude)"]
     PY -->|Plain-Language Alert & Action Steps| TG["Telegram Bot"]
     PY -->|Store AI Report| LOKI
-    HERMES["Hermes Agent<br/>(Ubuntu VM - Isolated VLAN)"] -.->|FW Rule: TCP 3100 Only<br/>On-Demand Queries| LOKI
+    WEB["XSenseMon Web UI + XSenseBot<br/>(FastAPI + React · Port 8080/8443)"] <-->|Internal Read-Only SOC Tools| LOKI
 ```
 
 ---
@@ -119,11 +121,12 @@ PfsenseMon/
 │       ├── loki_client.py           # LogQL query_range & report push client
 │       ├── filter_engine.py         # Zero-Token threshold evaluator & TTL deduplication cache
 │       ├── ai_analyst.py            # Multi-provider LLM client with JSON schema & thinking filter
-│       ├── notifier.py              # Telegram Bot HTML notifier with paragraph chunking & auto-discovery
+│       ├── notifier.py              # Multi-channel dispatcher + Telegram Bot HTML notifier
+│       ├── email_notifier.py        # Stdlib SMTP Email notifier (STARTTLS/SSL/LAN relay & HTML reports)
 │       └── main.py                  # Periodic scheduler & CLI entrypoint
-├── hermes_skill/
-│   ├── SKILL.md                     # Hermes Agent skill definition
-│   └── query_pfsense_loki.py        # Zero-dependency CLI script for Hermes Ubuntu VM with GeoIP
+├── web/
+│   ├── backend/                     # FastAPI Control Plane, Discovery, & XSenseBot SSE Engine/Tools
+│   └── frontend/                    # React 19 + TypeScript + Vite + Tailwind SPA + XSenseBot Widget
 ├── scripts/
 │   └── simulate_pfsense_logs.py     # Synthetic pfSense UDP syslog generator for testing
 ├── tests/
@@ -154,7 +157,30 @@ PfsenseMon/
 
 ---
 
-## Interactive Quick-Start Wizard (`./setup.sh`)
+## Zero-Config Web UI Quick-Start (`XSenseMon`)
+
+No `.env` file is required to get started. Launch the full stack with one command:
+
+```bash
+docker compose up -d
+```
+
+Then open **`http://<docker-host-ip>:8080`** (or **`https://<docker-host-ip>:8443`** with the auto-generated self-signed TLS certificate) in your browser:
+
+1. **Admin Bootstrap**: Create your local administrator account on first launch (Dark theme default, switchable anytime between Dark, Light, and System).
+2. **1-Click `.env` Import (Optional)**: If an existing `.env` file is present, the wizard offers one-click migration into the encrypted runtime store.
+3. **Router & Topology Auto-Discovery**:
+   - **pfSense / OPNsense**: Displays `<host>:5140 (UDP)` setup instructions, passively inspects live syslog in Loki to auto-discover gateway IPs/interfaces/subnets, and provides a dedicated **Behind Upstream Router / FRITZ!Box DMZ (Double-NAT)** mode (keeping `fritzbox-collector` safely in Standby).
+   - **AVM FRITZ!Box Standalone (TR-064)**: Probes `192.168.178.1:49443` and validates credentials, model, firmware, and WAN speeds.
+4. **AI Engine Auto-Discovery**: Scans local **Ollama** (`11434`) and **LM Studio** (`1234`) endpoints or validates **MiniMax / Anthropic / OpenRouter / OpenAI** credentials.
+5. **Web UI-Only or Telegram Alerts**: Telegram notifications are optional—security reports are always available in the Web UI and Loki.
+6. **Suppression Rules & 1-Click Report Suppress (`/rules`, `/reports`)**: Visually add, toggle, and delete `known_flows.json`, `known_endpoint_rules.json`, `known_fritzbox_rules.json`, and Global Whitelists—or apply suggested suppression rules in one click directly inside AI Security Reports.
+7. **Network Devices, Endpoint Agents & Event Explorer (`/network`)**: Inspect discovered LAN hosts (`DHCP` + `Endpoint Agent` + `FRITZ!Box`), monitor connected Go endpoint agents (`online`/`stale`/`offline`), generate/rotate tokens and copy per-OS install commands (macOS, Linux, Windows, QNAP), and search recent Loki events with inline rule suppression.
+8. **Automatic Hot-Reload**: Changing settings or rules in the Web UI updates Vector (`--watch-config` `SIGHUP`), the Python Analyzer, and the FRITZ!Box Collector automatically without manual Docker restarts or mounting `/var/run/docker.sock`.
+
+---
+
+## Interactive CLI Quick-Start Wizard (`./setup.sh`)
 
 The fastest way to configure, deploy, and verify `PfsenseMon` on **macOS** or **Linux** (requiring zero Python packages on the host—just `bash`, `curl`, and `docker compose`) is the interactive Quick-Start wizard:
 
@@ -261,9 +287,16 @@ LLM_MODEL=google/gemini-2.5-flash
 | `LLM_REASONING_EFFORT` | Optional reasoning depth (`low`, `medium`, `high`, `xhigh`, `max`) for `MiniMax-M3.1`/`M4`, Claude, OpenAI/OpenRouter; leave unset for `MiniMax-M3` | *(unset)* |
 | `AI_REPORT_LANGUAGE` | Language used by the AI exclusively for report fields | `Italian` |
 | `ENABLE_GEOIP` | Automatically enrich anomalous external IPs with Country, ISP, and ASN | `true` |
+| `LLM_ANONYMIZE_CLOUD_DATA` | Anonymize local IPs, CIDRs, own WAN IP, hostnames, MACs, WWNs, emails, and local users when calling cloud LLMs (auto-bypassed for local models) | `true` |
+| `PRIVACY_AUDIT_RETENTION_DAYS` | Retention period in days (`1–3650`) for SQLite LLM Privacy Audit logs (visible & exportable in **Settings → Privacy Audit**) | `90` |
 | `MAX_PROMPT_ITEMS_PER_TIER` | Max number of top offenders included per security tier | `15` (or `5` for small models) |
 | `TELEGRAM_BOT_TOKEN` | Telegram Bot token from `@BotFather` | `123456:AAF...` |
 | `TELEGRAM_CHAT_ID` | Numeric Telegram chat ID (or bot username for auto-discovery) | `123456789` |
+| `EMAIL_ENABLED` | Enable automatic SMTP email alerts (`true`/`false`) | `false` |
+| `SMTP_HOST` | SMTP relay hostname or IP | `smtp.example.com` |
+| `SMTP_PORT` / `SMTP_SECURITY` | SMTP port (`587`/`465`/`25`) and mode (`starttls`/`ssl`/`none`) | `587` / `starttls` |
+| `EMAIL_FROM` / `EMAIL_TO` | Sender address and comma-separated recipient list | `alerts@example.com` / `admin@example.com` |
+| `EMAIL_MIN_SEVERITY` | Minimum severity for automatic email alerts (`INFO`/`WARNING`/`CRITICAL`) | `WARNING` |
 | `VECTOR_SYSLOG_PORT` | UDP port exposed for pfSense syslog | `5140` |
 | `LOKI_HTTP_PORT` | TCP port exposed for Grafana & Hermes | `3100` |
 | `PFSENSE_WAN_INTERFACES` | Comma-separated WAN interface names (`direction="in"` traffic is classified as WAN Tier 2/3 even in Double-NAT/DMZ setups) | `wan,igb0,em0,vtnet0,pppoe0,ix0,re0,igc0` |
@@ -361,50 +394,18 @@ docker compose exec analyzer python -m src.main --once --reset-dedup
 
 ---
 
-### Step 7: Configure Hermes Agent (Isolated VLAN Integration)
+### Step 7: Use the Built-In XSenseBot AI Assistant (Web UI)
 
-To allow **Hermes Agent** (running on its isolated Ubuntu VM) to investigate pfSense logs on demand without exposing the rest of your network:
+XSenseMon includes **XSenseBot**, an integrated read-only SOC chatbot accessible from the floating icon in the bottom-right corner of the Web UI (`http://<DOCKER_HOST_IP>:8080` or `https://<DOCKER_HOST_IP>:8443`):
 
-#### 7.1 Create the Scoped Firewall Rule on pfSense
-1. In pfSense WebGUI, go to **Firewall** → **Rules** → Select the **Hermes VLAN** tab.
-2. Click **Add** (top of the list, **above** any block/isolation rule):
-   - **Action**: `Pass`
-   - **Interface**: `Hermes VLAN`
-   - **Address Family**: `IPv4`
-   - **Protocol**: `TCP`
-   - **Source**: `Single host or alias` → `<HERMES_UBUNTU_VM_IP>`
-   - **Destination**: `Single host or alias` → `<DOCKER_HOST_IP>`
-   - **Destination Port Range**: `3100` to `3100`
-   - **Description**: `Allow Hermes Agent read-only query access to PfsenseMon Loki`
-3. Click **Save** and **Apply Changes**.
+- **Zero External Port Exposure**: Queries Loki, Endpoint Agents, Network Inventory, Suppression Rules, and SQLite AI Reports strictly over the internal Docker network—no need to expose Loki `TCP 3100` to external agent VMs.
+- **Read-Only by Design**: *XSenseBot reads your logs, rules, and reports, and changes nothing.*
+- **Interactive Features**: Real-time SSE streaming with collapsible tool-call indicators, Markdown tables, `+ Add object` context picker (Devices, Endpoint Agents, AI Reports), per-user SQLite chat history, and optional separate LLM provider/model configuration in **Settings → AI Engine → AI Assistant (XSenseBot)** (including `Allow Read-Only Users` RBAC).
 
-#### 7.2 Install the Skill on the Hermes Ubuntu VM
-Copy the `hermes_skill` folder to your Hermes skills directory on the Ubuntu VM:
-
-```bash
-mkdir -p ~/.hermes/skills/pfsense-security-monitor
-cp hermes_skill/SKILL.md hermes_skill/query_pfsense_loki.py ~/.hermes/skills/pfsense-security-monitor/
-chmod +x ~/.hermes/skills/pfsense-security-monitor/query_pfsense_loki.py
-```
-
-Add `LOKI_URL` to `~/.hermes/.env` on the Ubuntu VM:
-
-```bash
-echo "LOKI_URL=http://<DOCKER_HOST_IP>:3100" >> ~/.hermes/.env
-# Optional: enable bounded PTR lookups when pfSense runs Kea DHCP (which omits hostnames in lease alloc logs)
-# echo "PFSENSE_ENABLE_PTR=true" >> ~/.hermes/.env
-```
-
-Test connectivity directly from the Hermes Ubuntu VM:
-
-```bash
-python3 ~/.hermes/skills/pfsense-security-monitor/query_pfsense_loki.py summary --hours 24
-```
-
-Now you can message Hermes on Telegram at any time:
-- *"Hermes, dammi un riassunto della sicurezza di pfSense nelle ultime 24 ore."*
-- *"Hermes, controlla su Loki cosa ha fatto l'IP 185.220.101.42 negli ultimi 7 giorni e fai un whois."*
-- *"Hermes, ci sono stati dispositivi interni con traffico sospetto in uscita oggi?"*
+Try asking XSenseBot:
+- *"Summarize pfSense security activity over the last 24 hours"*
+- *"Investigate IP 198.51.100.42 over the last 7 days"*
+- *"Are there any internal devices making suspicious outbound connections today?"*
 
 ---
 
@@ -436,7 +437,7 @@ source .venv/bin/activate
 ### 2. Run Linter and Unit/Regression Tests
 
 ```bash
-ruff check analyzer hermes_skill scripts tests
+ruff check analyzer fritzbox-collector shared web/backend scripts tests
 pytest -v
 ```
 
@@ -478,7 +479,7 @@ PfsenseMon also supports **standalone monitoring of AVM FRITZ!Box routers** usin
   3. **Exposure & Posture State-Diff**: Immediate alerts on new/modified Port Forwarding rules, dynamic **UPnP/PCP** port openings, **DMZ / Exposed Host** changes, remote HTTPS/MyFRITZ! activation, and pending FRITZ!OS updates.
   4. **WAN Health & Sustained Upload Spikes**: Continuous Grafana throughput telemetry (`wan_telemetry`) plus consecutive-poll upstream spike detection (`upload_traffic_spike`).
 - **Zero-Token Suppression**: Hot-reloaded `config/known_fritzbox_rules.json` (with MAC, hostname, UPnP description, and overnight UTC `time_window_utc` rules) + copy-pasteable Telegram snippets.
-- **Dedicated Grafana Dashboard & Hermes CLI**: Import [`config/grafana/dashboard-fritzbox.json`](config/grafana/dashboard-fritzbox.json) and query via `hermes_skill/query_pfsense_loki.py fritzbox-summary`.
+- **Dedicated Grafana Dashboard & XSenseBot Tools**: Import [`config/grafana/dashboard-fritzbox.json`](config/grafana/dashboard-fritzbox.json) and query FRITZ!Box summaries, devices, or exposure changes directly via **XSenseBot** in the Web UI.
 
 ### FRITZ!OS WebGUI Prerequisites (Required)
 1. **Enable TR-064 Application Access**: *Home Network → Network → Network Settings* (IT: *Rete locale → Rete → Impostazioni di rete*, DE: *Heimnetz → Netzwerk → Netzwerkeinstellungen*) → check **Allow access for applications** and **Allow status information over UPnP**.
