@@ -22,6 +22,7 @@ import {
   Card,
   CopyButton,
   DataTableWrapper,
+  HelpPopover,
   Input,
   ModalDialog,
   Select,
@@ -336,10 +337,30 @@ export function NetworkPage() {
   )
 
   const sidebarItems: SidebarItem[] = [
-    { id: 'devices', label: 'Devices', icon: <Laptop className="h-3.5 w-3.5" /> },
-    { id: 'agents', label: 'Endpoint Agents', icon: <Cpu className="h-3.5 w-3.5" /> },
-    { id: 'enroll', label: 'Enroll Agent', icon: <Plus className="h-3.5 w-3.5" /> },
-    { id: 'events', label: 'Event Explorer', icon: <Activity className="h-3.5 w-3.5" /> },
+    {
+      id: 'devices',
+      label: 'Devices',
+      icon: <Laptop className="h-3.5 w-3.5" />,
+      tooltipTopic: 'net_devices',
+    },
+    {
+      id: 'agents',
+      label: 'Endpoint Agents',
+      icon: <Cpu className="h-3.5 w-3.5" />,
+      tooltipTopic: 'net_agents',
+    },
+    {
+      id: 'enroll',
+      label: 'Enroll Agent',
+      icon: <Plus className="h-3.5 w-3.5" />,
+      tooltipTopic: 'net_enroll',
+    },
+    {
+      id: 'events',
+      label: 'Event Explorer',
+      icon: <Activity className="h-3.5 w-3.5" />,
+      tooltipTopic: 'net_events',
+    },
   ]
 
   return (
@@ -426,7 +447,12 @@ export function NetworkPage() {
                     <th className="px-3 py-2 font-medium">Hostname</th>
                     <th className="px-3 py-2 font-medium">MAC Address</th>
                     <th className="px-3 py-2 font-medium">Interface</th>
-                    <th className="px-3 py-2 font-medium">Source</th>
+                    <th className="px-3 py-2 font-medium">
+                      <span className="inline-flex items-center gap-1">
+                        <span>Source</span>
+                        <HelpPopover topic="device_source" />
+                      </span>
+                    </th>
                     <th className="px-3 py-2 font-medium">Endpoint Agent</th>
                     <th className="px-3 py-2 font-medium">Last Seen</th>
                   </tr>
@@ -530,11 +556,11 @@ export function NetworkPage() {
                     <th className="px-3 py-2 font-medium">Privacy Profile</th>
                     <th className="px-3 py-2 font-medium">Events (7d)</th>
                     <th className="px-3 py-2 font-medium">Last Seen</th>
-                    <th
-                      className="px-3 py-2 font-medium"
-                      title="Enable Silence Watchdog for always-on servers/NAS; leave off for laptops that sleep."
-                    >
-                      Watchdog
+                    <th className="px-3 py-2 font-medium">
+                      <span className="inline-flex items-center gap-1">
+                        <span>Watchdog</span>
+                        <HelpPopover topic="agent_watchdog" align="end" />
+                      </span>
                     </th>
                   </tr>
                 </thead>
@@ -607,7 +633,10 @@ export function NetworkPage() {
             <Card className="p-5 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <h2 className="text-[15px] font-semibold">Endpoint Agent Enrollment</h2>
+                  <div className="flex items-center gap-1.5">
+                    <h2 className="text-[15px] font-semibold">Endpoint Agent Enrollment</h2>
+                    <HelpPopover topic="agent_enrollment" />
+                  </div>
                   <p className="text-[12.5px] text-[var(--text-secondary)]">
                     Deploy the zero-dependency <span className="font-mono">pfsensemon-agent</span>{' '}
                     binary on macOS, Linux, Windows, or QNAP hosts to correlate sockets and processes
@@ -732,7 +761,11 @@ export function NetworkPage() {
 
         {activeTab === 'events' && (
           <>
-            <Card className="p-4">
+            <Card className="p-4 space-y-3">
+              <div className="flex items-center gap-1.5 text-[13px] font-semibold">
+                <span>Event Explorer</span>
+                <HelpPopover topic="event_explorer" />
+              </div>
               <form
                 className="grid grid-cols-1 gap-2.5 sm:grid-cols-6"
                 onSubmit={(e) => {
@@ -815,7 +848,12 @@ export function NetworkPage() {
                 <thead>
                   <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-alt)] text-left text-[12px] text-[var(--text-secondary)]">
                     <th className="px-3 py-2 font-medium">Time</th>
-                    <th className="px-3 py-2 font-medium">Source</th>
+                    <th className="px-3 py-2 font-medium">
+                      <span className="inline-flex items-center gap-1">
+                        <span>Source</span>
+                        <HelpPopover topic="device_source" />
+                      </span>
+                    </th>
                     <th className="px-3 py-2 font-medium">Tier / Category</th>
                     <th className="px-3 py-2 font-medium">Summary &amp; Payload</th>
                     <th className="px-3 py-2 text-right font-medium">Hits</th>

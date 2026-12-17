@@ -11,14 +11,18 @@ import {
 } from 'lucide-react'
 import { type ReactNode } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router-dom'
+import { NavTooltip } from '@/components/ui/HelpTooltip'
 import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
+import { type NavTooltipId } from '@/lib/helpContent'
 import { useTheme } from '@/lib/theme'
 
 export interface SidebarItem {
   id: string
   label: string
   icon?: ReactNode
+  tooltipTopic?: NavTooltipId
+  tooltip?: string
 }
 
 export function AppShell({
@@ -88,58 +92,10 @@ export function AppShell({
             </span>
           </Link>
 
-          <nav aria-label="Primary navigation" className="flex items-center gap-0.5 sm:gap-1 overflow-x-auto">
-            <NavLink
-              to="/dashboard"
-              className={({ isActive }) =>
-                `whitespace-nowrap rounded-[3px] px-2 sm:px-2.5 py-1.5 text-[12.5px] sm:text-[13px] font-medium transition-colors ${
-                  isActive
-                    ? 'bg-[var(--bg-surface-alt)] text-[var(--text-primary)]'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
-                }`
-              }
-            >
-              Dashboard
-            </NavLink>
-            <NavLink
-              to="/network"
-              className={({ isActive }) =>
-                `whitespace-nowrap rounded-[3px] px-2 sm:px-2.5 py-1.5 text-[12.5px] sm:text-[13px] font-medium transition-colors ${
-                  isActive
-                    ? 'bg-[var(--bg-surface-alt)] text-[var(--text-primary)]'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
-                }`
-              }
-            >
-              Network
-            </NavLink>
-            <NavLink
-              to="/reports"
-              className={({ isActive }) =>
-                `whitespace-nowrap rounded-[3px] px-2 sm:px-2.5 py-1.5 text-[12.5px] sm:text-[13px] font-medium transition-colors ${
-                  isActive
-                    ? 'bg-[var(--bg-surface-alt)] text-[var(--text-primary)]'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
-                }`
-              }
-            >
-              Reports
-            </NavLink>
-            <NavLink
-              to="/rules"
-              className={({ isActive }) =>
-                `whitespace-nowrap rounded-[3px] px-2 sm:px-2.5 py-1.5 text-[12.5px] sm:text-[13px] font-medium transition-colors ${
-                  isActive
-                    ? 'bg-[var(--bg-surface-alt)] text-[var(--text-primary)]'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
-                }`
-              }
-            >
-              Rules
-            </NavLink>
-            {user?.role === 'admin' && (
+          <nav aria-label="Primary navigation" className="xsm-nav-group flex items-center gap-0.5 sm:gap-1 overflow-x-auto">
+            <NavTooltip topic="nav_dashboard">
               <NavLink
-                to="/settings"
+                to="/dashboard"
                 className={({ isActive }) =>
                   `whitespace-nowrap rounded-[3px] px-2 sm:px-2.5 py-1.5 text-[12.5px] sm:text-[13px] font-medium transition-colors ${
                     isActive
@@ -148,8 +104,66 @@ export function AppShell({
                   }`
                 }
               >
-                Settings
+                Dashboard
               </NavLink>
+            </NavTooltip>
+            <NavTooltip topic="nav_network">
+              <NavLink
+                to="/network"
+                className={({ isActive }) =>
+                  `whitespace-nowrap rounded-[3px] px-2 sm:px-2.5 py-1.5 text-[12.5px] sm:text-[13px] font-medium transition-colors ${
+                    isActive
+                      ? 'bg-[var(--bg-surface-alt)] text-[var(--text-primary)]'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
+                  }`
+                }
+              >
+                Network
+              </NavLink>
+            </NavTooltip>
+            <NavTooltip topic="nav_reports">
+              <NavLink
+                to="/reports"
+                className={({ isActive }) =>
+                  `whitespace-nowrap rounded-[3px] px-2 sm:px-2.5 py-1.5 text-[12.5px] sm:text-[13px] font-medium transition-colors ${
+                    isActive
+                      ? 'bg-[var(--bg-surface-alt)] text-[var(--text-primary)]'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
+                  }`
+                }
+              >
+                Reports
+              </NavLink>
+            </NavTooltip>
+            <NavTooltip topic="nav_rules">
+              <NavLink
+                to="/rules"
+                className={({ isActive }) =>
+                  `whitespace-nowrap rounded-[3px] px-2 sm:px-2.5 py-1.5 text-[12.5px] sm:text-[13px] font-medium transition-colors ${
+                    isActive
+                      ? 'bg-[var(--bg-surface-alt)] text-[var(--text-primary)]'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
+                  }`
+                }
+              >
+                Rules
+              </NavLink>
+            </NavTooltip>
+            {user?.role === 'admin' && (
+              <NavTooltip topic="nav_settings">
+                <NavLink
+                  to="/settings"
+                  className={({ isActive }) =>
+                    `whitespace-nowrap rounded-[3px] px-2 sm:px-2.5 py-1.5 text-[12.5px] sm:text-[13px] font-medium transition-colors ${
+                      isActive
+                        ? 'bg-[var(--bg-surface-alt)] text-[var(--text-primary)]'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
+                    }`
+                  }
+                >
+                  Settings
+                </NavLink>
+              </NavTooltip>
             )}
           </nav>
         </div>
@@ -227,23 +241,29 @@ export function AppShell({
                 {sidebarTitle}
               </div>
             )}
-            <nav className="flex flex-col gap-0.5">
+            <nav className="xsm-nav-group flex flex-col gap-0.5">
               {sidebarItems.map((item) => {
                 const active = item.id === activeSidebarId
                 return (
-                  <button
+                  <NavTooltip
                     key={item.id}
-                    type="button"
-                    onClick={() => onSelectSidebar?.(item.id)}
-                    className={`flex items-center gap-2 rounded-[3px] px-2.5 py-1.5 text-left text-[13px] transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] border border-[var(--border-subtle)]'
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
-                    }`}
+                    topic={item.tooltipTopic}
+                    text={item.tooltip}
+                    side="right"
                   >
-                    {item.icon}
-                    <span>{item.label}</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => onSelectSidebar?.(item.id)}
+                      className={`flex items-center gap-2 rounded-[3px] px-2.5 py-1.5 text-left text-[13px] transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] border border-[var(--border-subtle)]'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {item.icon}
+                      <span>{item.label}</span>
+                    </button>
+                  </NavTooltip>
                 )
               })}
             </nav>

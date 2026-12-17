@@ -10,6 +10,7 @@ import {
   Button,
   Card,
   DataTableWrapper,
+  HelpPopover,
   Input,
   ModalDialog,
   Select,
@@ -150,16 +151,19 @@ export function ReportsPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <Select
-              aria-label="Filter by severity"
-              value={severityFilter}
-              onChange={(e) => setSeverityFilter(e.target.value)}
-            >
-              <option value="">All Severities</option>
-              <option value="CRITICAL">CRITICAL</option>
-              <option value="WARNING">WARNING</option>
-              <option value="INFO">INFO</option>
-            </Select>
+            <div className="flex items-center gap-1">
+              <Select
+                aria-label="Filter by severity"
+                value={severityFilter}
+                onChange={(e) => setSeverityFilter(e.target.value)}
+              >
+                <option value="">All Severities</option>
+                <option value="CRITICAL">CRITICAL</option>
+                <option value="WARNING">WARNING</option>
+                <option value="INFO">INFO</option>
+              </Select>
+              <HelpPopover topic="report_severity" />
+            </div>
 
             <Button
               size="sm"
@@ -248,9 +252,10 @@ export function ReportsPage() {
                         {activeReport.router_source}
                       </Badge>
                       {activeReport.anonymized && (
-                        <Badge tone="ok">
+                        <Badge tone="ok" className="inline-flex items-center gap-1">
                           <ShieldCheck className="h-3 w-3" />
-                          Anonymized
+                          <span>Anonymized</span>
+                          <HelpPopover topic="report_anonymized" />
                         </Badge>
                       )}
                       <span className="tabular-nums text-[12px] text-[var(--text-secondary)]">
@@ -324,9 +329,12 @@ export function ReportsPage() {
                 {activeReport.suggested_rules && activeReport.suggested_rules.length > 0 && (
                   <div className="space-y-2 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-surface-alt)] p-3.5">
                     <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-[12px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
-                        Suggested Suppression Rules (Benign Noise)
-                      </h3>
+                      <div className="flex items-center gap-1.5">
+                        <h3 className="text-[12px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                          Suggested Suppression Rules (Benign Noise)
+                        </h3>
+                        <HelpPopover topic="suggested_suppression_rules" />
+                      </div>
                       <Link
                         to="/rules"
                         className="text-[12px] text-[var(--accent)] hover:underline"
@@ -397,9 +405,12 @@ export function ReportsPage() {
 
                 {activeReport.trigger_reasons.length > 0 && (
                   <div>
-                    <h3 className="text-[12px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
-                      Trigger Reasons
-                    </h3>
+                    <div className="flex items-center gap-1.5">
+                      <h3 className="text-[12px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                        Trigger Reasons
+                      </h3>
+                      <HelpPopover topic="trigger_reasons" />
+                    </div>
                     <div className="mt-1 text-[12px] text-[var(--text-secondary)]">
                       {activeReport.trigger_reasons.join(' • ')}
                     </div>

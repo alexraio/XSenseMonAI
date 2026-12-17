@@ -619,3 +619,26 @@ This file is the append-only chronological log (`log.md`) defined by the [LLM Wi
      - Added `VECTOR_API_ENABLED=true` and `VECTOR_API_ADDRESS=0.0.0.0:8686` to `services.vector.environment` so container startup binds `0.0.0.0:8686` reliably without SIGHUP reload bind drift.
   3. **Verification ([`tests/test_watchdog.py`](../tests/test_watchdog.py))**:
      - Added unit/regression tests for incident deduplication & multi-row recovery self-healing, nested lifespan singleton guard, `lifespan="off"` HTTPS config, and Compose env assertions.
+
+---
+
+## [2026-12-17] design | Archived Backlog Item 4 (1-Click AI Report Feedback) as YAGNI & High Self-Blinding Risk
+
+- Evaluated **Backlog Item 4 (`True Positive` / `False Positive` / `Noisy` 1-click report feedback)** during a `/grill-me` review and intentionally declined to implement it:
+  - Allowing non-SOC users to click ambiguous SIEM verdicts (`Noisy`/`False Positive`) to steer Rule Advisor or future self-reinforcement introduces click-fatigue and self-blinding risks, while steady-state homelab report counts are too small for statistically meaningful per-model precision comparisons.
+  - Existing `Review & Suppress` (with explicit pattern inspection and broad-wildcard warnings) plus read-only **XSenseBot** investigation provide a safer workflow. Documented in Section 18.1 of [`DESIGN.md`](../DESIGN.md).
+
+---
+
+## [2026-12-17] feat | Implemented Contextual Web UI Documentation via Tooltips (`feature/contextual-tooltips`)
+
+- Completed `/grill-me` design lock for **Backlog Item 2 (Contextual Web UI Documentation via Tooltips)** and implemented surgical, accessible in-app documentation across all primary Web UI views:
+  1. **Centralized Help Registry & Conditional Polyfills ([`helpContent.ts`](../web/frontend/src/lib/helpContent.ts), [`webPlatformPolyfills.ts`](../web/frontend/src/lib/webPlatformPolyfills.ts), [`main.tsx`](../web/frontend/src/main.tsx))**:
+     - Authored typed `NAV_TOOLTIPS` (19 single-line navigation hints) and `HELP_TOPICS` (32 operational concepts and critical settings in plain English with optional `Caution` callouts and RFC 1918/5737 `Example` snippets).
+     - Installed `@oddbird/popover-polyfill`, `invokers-polyfill`, `interestfor`, and `@oddbird/css-anchor-positioning` loaded strictly via feature-detected dynamic `import()` plus a Safari `beforetoggle` `hint -> auto` guard.
+  2. **Native Popover + Anchor Positioning Components ([`HelpTooltip.tsx`](../web/frontend/src/components/ui/HelpTooltip.tsx), [`theme.css`](../web/frontend/src/styles/theme.css), [`Primitives.tsx`](../web/frontend/src/components/ui/Primitives.tsx), [`AppShell.tsx`](../web/frontend/src/components/layout/AppShell.tsx))**:
+     - Implemented `NavTooltip` (`popover="hint"` + `interestfor`, 300ms hover/focus delay, 0ms across adjacent `.xsm-nav-group` items) on topbar and sidebar navigation, and click-only `HelpPopover` (`?` trigger with `popover="auto"` + `commandfor="toggle-popover"`, focus-return close button, Dark/Light theme tokens, and CSS `position-area` / `anchor()` positioning).
+     - Added optional `helpTopic` prop on `KeyValueRow` and wired tooltips across `DashboardPage.tsx`, `NetworkPage.tsx`, `ReportsPage.tsx`, `RulesPage.tsx`, `SettingsPage.tsx`, and `WizardPage.tsx`.
+  3. **Verification ([`tests/test_contextual_tooltips.py`](../tests/test_contextual_tooltips.py))**:
+     - Added automated tests verifying zero dangling/orphan `HELP_TOPICS` and `NAV_TOOLTIPS` keys, RFC 1918/5737 IP/secret safety, feature-detected polyfill imports, and CSS/component contracts.
+     - Verified `npm run typecheck && npm run build`, `ruff check .`, full `pytest -q` suite (157 passed, including wiki anonymization & lint), and `docker compose config -q`.
