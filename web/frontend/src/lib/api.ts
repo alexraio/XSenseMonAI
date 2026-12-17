@@ -742,6 +742,29 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(body),
     }),
+  getRulesExportUrl: (ruleType: 'all' | 'flow' | 'endpoint' | 'fritzbox' = 'all') =>
+    `/api/rules/export?rule_type=${encodeURIComponent(ruleType)}`,
+  importRulesJson: (body: {
+    mode: 'merge' | 'replace'
+    rule_type?: 'flow' | 'endpoint' | 'fritzbox'
+    flows?: Array<Record<string, unknown>>
+    endpoint_rules?: Array<Record<string, unknown>>
+    fritzbox_rules?: Array<Record<string, unknown>>
+    rules?: Array<Record<string, unknown>>
+  }) =>
+    request<{
+      ok: boolean
+      mode: 'merge' | 'replace'
+      rules_version: number
+      imported: {
+        flows: number
+        endpoint_rules: number
+        fritzbox_rules: number
+      }
+    }>('/api/rules/import', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   getDevices: (hours = 168) =>
     request<{

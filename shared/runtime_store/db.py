@@ -5,10 +5,12 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 import sqlite3
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -30,6 +32,18 @@ SCRYPT_DKLEN = 32
 SESSION_TTL_HOURS = 24 * 7
 MAX_PRIVACY_AUDIT_PAYLOAD_CHARS = 32_768
 MAX_PRIVACY_AUDIT_ROWS = 2000
+
+VALID_STATE_NAMESPACES = frozenset(
+    {
+        "dhcp_leases",
+        "scheduler_state",
+        "dedup_cache",
+        "fritzbox_collector_state",
+    }
+)
+VALID_RULE_TYPES = frozenset({"flow", "endpoint", "fritzbox"})
+
+logger = logging.getLogger(__name__)
 
 
 def _utc_now_iso() -> str:
@@ -262,6 +276,24 @@ class RuntimeStore:
 
                 CREATE INDEX IF NOT EXISTS idx_llm_privacy_audit_source_status
                     ON llm_privacy_audit(source, privacy_status);
+
+                CREATE TABLE IF NOT EXISTS runtime_state_blobs (
+                    namespace TEXT PRIMARY KEY,
+                    payload_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS suppression_rules (
+                    rule_type TEXT NOT NULL CHECK(rule_type IN ('flow', 'endpoint', 'fritzbox')),
+                    rule_id TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    payload_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (rule_type, rule_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_suppression_rules_type
+                    ON suppression_rules(rule_type);
                 """
             )
             existing_cols = {
@@ -301,6 +333,9 @@ class RuntimeStore:
             try:
                 conn.execute(
                     "INSERT OR IGNORE INTO meta (key, value) VALUES ('config_version', '1')"
+                )
+                conn.execute(
+                    "INSERT OR IGNORE INTO meta (key, value) VALUES ('rules_version', '1')"
                 )
                 now = _utc_now_iso()
                 for spec in SETTINGS_SPECS:
@@ -1495,3 +1530,403 @@ class RuntimeStore:
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
                 raise
+
+    # ------------------------------------------------------------------
+    # Consolidated Machine Runtime State Blobs
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _validate_state_namespace(namespace: str) -> str:
+        clean = str(namespace or "").strip()
+        if clean not in VALID_STATE_NAMESPACES:
+            raise ValueError(
+                f"Invalid state namespace '{namespace}'. Expected one of: {sorted(VALID_STATE_NAMESPACES)}"
+            )
+        return clean
+
+    def get_state_blob(self, namespace: str) -> dict[str, Any] | None:
+        """Fetch a persisted JSON state blob for `namespace`, or `None` if absent."""
+        clean_ns = self._validate_state_namespace(namespace)
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM runtime_state_blobs WHERE namespace = ?",
+                (clean_ns,),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            loaded = json.loads(row["payload_json"] or "{}")
+            return loaded if isinstance(loaded, dict) else None
+        except (json.JSONDecodeError, TypeError):
+            return None
+
+    def set_state_blob(self, namespace: str, payload: dict[str, Any]) -> None:
+        """Atomically persist a JSON object state blob for `namespace`."""
+        clean_ns = self._validate_state_namespace(namespace)
+        if not isinstance(payload, dict):
+            raise ValueError(f"State blob for '{clean_ns}' must be a JSON object")
+        serialized = json.dumps(payload, ensure_ascii=False)
+        now = _utc_now_iso()
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO runtime_state_blobs (namespace, payload_json, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(namespace) DO UPDATE SET
+                        payload_json = excluded.payload_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (clean_ns, serialized, now),
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+
+    # ------------------------------------------------------------------
+    # Consolidated Suppression Rules (`flow`, `endpoint`, `fritzbox`)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _validate_rule_type(rule_type: str) -> str:
+        clean = str(rule_type or "").strip().lower()
+        if clean not in VALID_RULE_TYPES:
+            raise ValueError(
+                f"Invalid rule_type '{rule_type}'. Expected one of: {sorted(VALID_RULE_TYPES)}"
+            )
+        return clean
+
+    def get_rules_version(self) -> int:
+        """Return monotonic suppression rules version counter."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT value FROM meta WHERE key = 'rules_version'").fetchone()
+        return int(row["value"]) if row else 1
+
+    def list_suppression_rules(self, rule_type: str) -> list[dict[str, Any]]:
+        """Return ordered suppression rule dictionaries for `rule_type`."""
+        clean_type = self._validate_rule_type(rule_type)
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT payload_json FROM suppression_rules
+                WHERE rule_type = ?
+                ORDER BY rowid ASC
+                """,
+                (clean_type,),
+            ).fetchall()
+        rules: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                parsed = json.loads(row["payload_json"] or "{}")
+                if isinstance(parsed, dict):
+                    rules.append(parsed)
+            except (json.JSONDecodeError, TypeError):
+                continue
+        return rules
+
+    def replace_suppression_rules(
+        self, rule_type: str, rules: list[dict[str, Any]]
+    ) -> int:
+        """Atomically replace all rules for `rule_type` and increment `rules_version`."""
+        clean_type = self._validate_rule_type(rule_type)
+        if not isinstance(rules, list):
+            raise ValueError("rules must be a list of JSON objects")
+
+        now = _utc_now_iso()
+        seen_ids: set[str] = set()
+        rows_to_insert: list[tuple[str, str, int, str, str]] = []
+        for raw_item in rules:
+            if not isinstance(raw_item, dict):
+                raise ValueError("Each suppression rule must be a JSON object")
+            item = dict(raw_item)
+            rid = str(item.get("id") or "").strip()
+            if not rid:
+                canonical = json.dumps(item, sort_keys=True, ensure_ascii=False)
+                prefix = {
+                    "flow": "flow",
+                    "endpoint": "ep",
+                    "fritzbox": "fb",
+                }[clean_type]
+                rid = f"{prefix}-{hashlib.sha256(canonical.encode('utf-8')).hexdigest()[:8]}"
+                item["id"] = rid
+            if rid in seen_ids:
+                continue
+            seen_ids.add(rid)
+            enabled = 1 if bool(item.get("enabled", True)) else 0
+            rows_to_insert.append(
+                (
+                    clean_type,
+                    rid,
+                    enabled,
+                    json.dumps(item, ensure_ascii=False),
+                    now,
+                )
+            )
+
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    "DELETE FROM suppression_rules WHERE rule_type = ?",
+                    (clean_type,),
+                )
+                if rows_to_insert:
+                    conn.executemany(
+                        """
+                        INSERT INTO suppression_rules (
+                            rule_type, rule_id, enabled, payload_json, updated_at
+                        ) VALUES (?, ?, ?, ?, ?)
+                        """,
+                        rows_to_insert,
+                    )
+                ver_row = conn.execute(
+                    "SELECT value FROM meta WHERE key = 'rules_version'"
+                ).fetchone()
+                next_ver = (int(ver_row["value"]) if ver_row else 1) + 1
+                conn.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES ('rules_version', ?)",
+                    (str(next_ver),),
+                )
+                conn.execute("COMMIT")
+                return next_ver
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+
+    # ------------------------------------------------------------------
+    # Legacy JSON State & Rule Migration (Idempotent One-Shot)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _read_json_safe(path: Path) -> Any | None:
+        if not path.is_file():
+            return None
+        try:
+            text = path.read_text(encoding="utf-8").strip()
+            if not text:
+                return None
+            return json.loads(text)
+        except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+            logger.warning("Failed to parse legacy JSON file %s during migration: %s", path, exc)
+            return None
+
+    def migrate_legacy_json_state(
+        self,
+        *,
+        config_dir: Path | None = None,
+        legacy_analyzer_state_dir: Path | None = None,
+        legacy_fritzbox_state_dir: Path | None = None,
+        rename_migrated_rules: bool = True,
+    ) -> dict[str, Any]:
+        """Import legacy JSON state blobs and suppression rules into SQLite once.
+
+        Legacy state files (`analyzer_state` / `fritzbox_state`) are read strictly read-only.
+        Legacy `config/known_*.json` rule files are renamed to `*.json.migrated` only after
+        the SQLite transaction commits cleanly (when `rename_migrated_rules=True`).
+        """
+        summary: dict[str, Any] = {
+            "migrated_blobs": [],
+            "migrated_rules": {},
+            "renamed_files": [],
+        }
+        now = _utc_now_iso()
+
+        blob_candidates: list[tuple[str, Path | None]] = [
+            (
+                "dhcp_leases",
+                legacy_analyzer_state_dir / "dhcp_leases.json"
+                if legacy_analyzer_state_dir is not None
+                else None,
+            ),
+            (
+                "scheduler_state",
+                legacy_analyzer_state_dir / "scheduler_state.json"
+                if legacy_analyzer_state_dir is not None
+                else None,
+            ),
+            (
+                "dedup_cache",
+                legacy_analyzer_state_dir / "dedup_cache.json"
+                if legacy_analyzer_state_dir is not None
+                else None,
+            ),
+            (
+                "fritzbox_collector_state",
+                legacy_fritzbox_state_dir / "fritzbox_collector_state.json"
+                if legacy_fritzbox_state_dir is not None
+                else None,
+            ),
+        ]
+
+        rule_candidates: list[tuple[str, Path | None]] = [
+            ("flow", config_dir / "known_flows.json" if config_dir is not None else None),
+            (
+                "endpoint",
+                config_dir / "known_endpoint_rules.json" if config_dir is not None else None,
+            ),
+            (
+                "fritzbox",
+                config_dir / "known_fritzbox_rules.json" if config_dir is not None else None,
+            ),
+        ]
+
+        files_to_rename: list[Path] = []
+        rules_bumped = False
+
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                for ns, path in blob_candidates:
+                    if path is None or not path.is_file():
+                        continue
+                    meta_key = f"migrated_blob_{ns}"
+                    done_row = conn.execute(
+                        "SELECT value FROM meta WHERE key = ?", (meta_key,)
+                    ).fetchone()
+                    existing_row = conn.execute(
+                        "SELECT 1 FROM runtime_state_blobs WHERE namespace = ?", (ns,)
+                    ).fetchone()
+                    if done_row is not None or existing_row is not None:
+                        continue
+
+                    parsed = self._read_json_safe(path)
+                    if parsed is None:
+                        continue
+
+                    if ns == "dhcp_leases":
+                        leases_list: list[dict[str, Any]] = []
+                        if isinstance(parsed, dict):
+                            if isinstance(parsed.get("leases"), list):
+                                leases_list = [
+                                    item for item in parsed["leases"] if isinstance(item, dict)
+                                ]
+                            else:
+                                leases_list = [
+                                    item for item in parsed.values() if isinstance(item, dict)
+                                ]
+                        elif isinstance(parsed, list):
+                            leases_list = [item for item in parsed if isinstance(item, dict)]
+                        normalized_blob: dict[str, Any] = {"version": 1, "leases": leases_list}
+                    elif isinstance(parsed, dict):
+                        normalized_blob = parsed
+                    else:
+                        continue
+
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO runtime_state_blobs (namespace, payload_json, updated_at)
+                        VALUES (?, ?, ?)
+                        """,
+                        (ns, json.dumps(normalized_blob, ensure_ascii=False), now),
+                    )
+                    conn.execute(
+                        "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                        (meta_key, now),
+                    )
+                    summary["migrated_blobs"].append(ns)
+
+                for rtype, path in rule_candidates:
+                    if path is None or not path.is_file():
+                        continue
+                    meta_key = f"migrated_rules_{rtype}"
+                    done_row = conn.execute(
+                        "SELECT value FROM meta WHERE key = ?", (meta_key,)
+                    ).fetchone()
+                    existing_cnt_row = conn.execute(
+                        "SELECT COUNT(*) AS cnt FROM suppression_rules WHERE rule_type = ?",
+                        (rtype,),
+                    ).fetchone()
+                    existing_cnt = int(existing_cnt_row["cnt"]) if existing_cnt_row else 0
+                    if done_row is not None or existing_cnt > 0:
+                        continue
+
+                    parsed = self._read_json_safe(path)
+                    if parsed is None:
+                        continue
+
+                    raw_list: list[Any] = []
+                    if isinstance(parsed, dict):
+                        if rtype == "flow":
+                            raw_list = parsed.get("flows", parsed.get("rules", []))
+                        else:
+                            raw_list = parsed.get("rules", [])
+                    elif isinstance(parsed, list):
+                        raw_list = parsed
+                    if not isinstance(raw_list, list):
+                        raw_list = []
+
+                    inserted = 0
+                    seen_ids: set[str] = set()
+                    prefix = {"flow": "flow", "endpoint": "ep", "fritzbox": "fb"}[rtype]
+                    for item in raw_list:
+                        if not isinstance(item, dict):
+                            continue
+                        rule_dict = dict(item)
+                        rid = str(rule_dict.get("id") or "").strip()
+                        if not rid:
+                            canon = json.dumps(rule_dict, sort_keys=True, ensure_ascii=False)
+                            rid = f"{prefix}-{hashlib.sha256(canon.encode('utf-8')).hexdigest()[:8]}"
+                            rule_dict["id"] = rid
+                        if rid in seen_ids:
+                            continue
+                        seen_ids.add(rid)
+                        enabled = 1 if bool(rule_dict.get("enabled", True)) else 0
+                        conn.execute(
+                            """
+                            INSERT OR IGNORE INTO suppression_rules (
+                                rule_type, rule_id, enabled, payload_json, updated_at
+                            ) VALUES (?, ?, ?, ?, ?)
+                            """,
+                            (
+                                rtype,
+                                rid,
+                                enabled,
+                                json.dumps(rule_dict, ensure_ascii=False),
+                                now,
+                            ),
+                        )
+                        inserted += 1
+
+                    conn.execute(
+                        "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                        (meta_key, now),
+                    )
+                    summary["migrated_rules"][rtype] = inserted
+                    if inserted > 0:
+                        rules_bumped = True
+                    files_to_rename.append(path)
+
+                if rules_bumped:
+                    ver_row = conn.execute(
+                        "SELECT value FROM meta WHERE key = 'rules_version'"
+                    ).fetchone()
+                    next_ver = (int(ver_row["value"]) if ver_row else 1) + 1
+                    conn.execute(
+                        "INSERT OR REPLACE INTO meta (key, value) VALUES ('rules_version', ?)",
+                        (str(next_ver),),
+                    )
+
+                conn.execute("COMMIT")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+
+        if rename_migrated_rules and files_to_rename:
+            for src in files_to_rename:
+                dst = src.with_name(f"{src.name}.migrated")
+                if dst.exists():
+                    dst = src.with_name(f"{src.name}.migrated.{int(time.time())}")
+                try:
+                    src.rename(dst)
+                    summary["renamed_files"].append(str(dst))
+                except OSError as exc:
+                    logger.warning(
+                        "Migrated %s to SQLite but could not rename to %s: %s",
+                        src,
+                        dst,
+                        exc,
+                    )
+
+        return summary

@@ -470,3 +470,19 @@ Every endpoint event shipped to Vector `POST /v1/events` (gzipped JSON array or 
   - Enabled by default when configured (`chat_enabled=true`), restricted to `admin` by default (`chat_allow_readonly=false`) to prevent unexpected cloud token costs from `readonly` accounts.
   - React floating widget (`ChatWidget.tsx` + XSS-safe `ChatMarkdown.tsx`) persists across route transitions, streams SSE events (`tool_start`, `tool_done`, `delta`, `done`), supports Stop abort, `History`, `New chat`, `?` capabilities drawer, and `+ Add object` chips (Devices, Endpoint Agents, AI Reports).
 
+---
+
+## 15. SQLite Single-Writer Pattern & Full JSON State Consolidation (`refactor/sqlite-single-writer`)
+
+### 15.1 Problem Statement & Design Decisions
+- **Eliminating Cross-Container SQLite WAL Contention**: Previously, `web`, `analyzer`, and `fritzbox-collector` all mounted `app_data:/app/data` and opened `xsensemon.db` and `.secret.key` directly, while fragmented JSON state files (`dhcp_leases.json`, `scheduler_state.json`, `dedup_cache.json`, `fritzbox_collector_state.json`) and suppression rules (`config/known_*.json`) lived across separate Docker volumes and bind mounts. That prevented safe NFS/SMB mounts or multi-host topologies and widened `.secret.key` exposure.
+- **Single-Writer Ownership (`web` Internal API on `:8081`)**:
+  - `web` is the sole owner of `app_data:/app/data` (`xsensemon.db` + `.secret.key`).
+  - `web/backend/server.py` runs an isolated internal FastAPI app (`web/backend/internal_app.py`) on Docker-internal port `8081` (never published to the host) alongside the public HTTP (`8080`) / HTTPS (`8443`) server, sharing one `RuntimeStore` instance and `RLock`.
+  - Fail-closed Bearer authentication via `ensure_internal_api_token()` / `load_internal_api_token()` (`shared/runtime_store/internal_auth.py`), auto-generating a `>=32`-char secret on a dedicated `internal_auth` volume (RW on `web`, RO only on `analyzer` and `fritzbox-collector`; never mounted on `loki` or `vector`), with optional `INTERNAL_API_TOKEN` env override for multi-host deployments.
+  - `RuntimeStoreClient` (`shared/runtime_store/client.py`) provides a drop-in HTTP replacement for `RuntimeStore` with bounded transient retries (`502`/`503`/`504` + `TransportError`) while preserving local SQLite/JSON fallback for standalone CLI, `docker-compose.fritzbox.yml`, and unit tests.
+- **Full JSON State & Rule Consolidation**:
+  - Added `runtime_state_blobs` (`dhcp_leases`, `scheduler_state`, `dedup_cache`, `fritzbox_collector_state`), `suppression_rules` (`flow`, `endpoint`, `fritzbox`), and monotonic `meta['rules_version']` to `xsensemon.db`.
+  - Idempotent one-shot `migrate_legacy_json_state()` imports legacy state blobs read-only and renames migrated `config/known_*.json` to `*.json.migrated` after transaction commit.
+  - Added `GET /api/rules/export` and `POST /api/rules/import` (merge/replace with Pydantic + catch-all validation) plus `Export JSON` / `Import JSON` UI controls in `RulesPage.tsx`.
+

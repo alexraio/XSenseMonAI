@@ -16,7 +16,7 @@ WORKDIR /app
 
 # Deterministic UID/GID 10001 shared with analyzer and fritzbox-collector for SQLite WAL volume access
 RUN groupadd -g 10001 -r xsensemon && useradd -u 10001 -g 10001 -r -s /usr/sbin/nologin xsensemon \
-    && mkdir -p /app/data /app/data/certs /app/runtime /app/static /app/config/vector /app/analyzer_state \
+    && mkdir -p /app/data /app/data/certs /app/runtime /app/static /app/config/vector /app/analyzer_state /app/internal_auth /app/legacy_analyzer_state /app/legacy_fritzbox_state \
     && chown -R 10001:10001 /app
 
 COPY web/requirements.txt .
@@ -32,7 +32,7 @@ RUN chown -R 10001:10001 /app
 
 USER 10001:10001
 
-EXPOSE 8080 8443
+EXPOSE 8080 8443 8081
 
 HEALTHCHECK --interval=15s --timeout=5s --retries=5 \
   CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=3).read()"]

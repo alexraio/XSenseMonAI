@@ -560,3 +560,20 @@ This file is the append-only chronological log (`log.md`) defined by the [LLM Wi
   5. **Telemetry Silence Watchdog ("Dead Man's Switch")**: Add deterministic Zero-Token health alerting when router syslog ingestion goes silent beyond a configured threshold, Vector encounters sustained pipeline/buffer errors, or an enrolled `pfsensemon-agent` unexpectedly stops reporting heartbeats.
   6. **1-Click Encrypted Backup & Restore (Web UI)**: Provide atomic, passphrase-protected export/import archives covering `xsensemon.db`, `config/known_*.json`, and critical runtime state (never exporting `.secret.key` in plaintext) to simplify disaster recovery and host migration on Raspberry Pi / NAS setups.
   7. **SQLite Single-Writer Pattern & JSON State Consolidation**: Evaluate consolidating fragmented runtime JSON state (e.g., `dhcp_leases.json`) into `xsensemon.db` and routing SQLite writes through a single owner service (`web` internal API) to eliminate cross-container WAL locking contention and safely support NFS/SMB mounts or multi-host topologies without introducing PostgreSQL.
+
+---
+
+## [2026-12-17] refactor | Implemented SQLite Single-Writer Pattern & Full JSON State Consolidation (`refactor/sqlite-single-writer`)
+
+- Completed `/grill-me` design alignment and refactored runtime persistence so `web` is the exclusive SQLite owner (`app_data` and `.secret.key` live solely inside `xsensemon-web`):
+  1. **Internal Single-Writer API & Fail-Closed Auth ([`shared/runtime_store/internal_auth.py`](../shared/runtime_store/internal_auth.py), [`shared/runtime_store/client.py`](../shared/runtime_store/client.py), [`web/backend/internal_app.py`](../web/backend/internal_app.py), [`web/backend/server.py`](../web/backend/server.py))**:
+     - Added Docker-internal FastAPI app on port `8081` (unpublished on host) sharing one `RuntimeStore` instance and `RLock` with public HTTP (`8080`) / HTTPS (`8443`).
+     - Added auto-generated Bearer token on dedicated `internal_auth` volume (RW on `web`, RO on `analyzer` and `fritzbox-collector`; optional `INTERNAL_API_TOKEN` override) and `RuntimeStoreClient` drop-in with transient `502`/`503`/`504` retries.
+  2. **Consolidated SQLite Schema & One-Shot Migration ([`shared/runtime_store/db.py`](../shared/runtime_store/db.py), [`web/backend/app.py`](../web/backend/app.py))**:
+     - Added `runtime_state_blobs` (`dhcp_leases`, `scheduler_state`, `dedup_cache`, `fritzbox_collector_state`) and `suppression_rules` (`flow`, `endpoint`, `fritzbox`) + monotonic `rules_version`.
+     - Added idempotent one-shot `migrate_legacy_json_state()` importing legacy state read-only and renaming migrated `config/known_*.json` to `*.json.migrated` post-commit.
+  3. **Dual-Backend Service Adapters & Stateless Worker Containers ([`analyzer/src/`](../analyzer/src/main.py), [`fritzbox-collector/`](../fritzbox-collector/fritzbox_collector/main.py), [`docker-compose.yml`](../docker-compose.yml))**:
+     - Updated `DeviceIdentityStore`, `SchedulerState`, `DeduplicationCache`, `KnownFlowsStore`, `KnownEndpointRulesStore`, `KnownFritzBoxRulesStore`, `FritzBoxStateDiffEngine`, and `AnonymizationSession` to use `runtime_store` when configured while preserving standalone file fallback for CLI and `docker-compose.fritzbox.yml`.
+  4. **Rules Export/Import JSON & Tests ([`web/backend/routers/rules.py`](../web/backend/routers/rules.py), [`RulesPage.tsx`](../web/frontend/src/pages/RulesPage.tsx), [`tests/test_single_writer_and_state.py`](../tests/test_single_writer_and_state.py))**:
+     - Added `GET /api/rules/export` and `POST /api/rules/import` (merge/replace with Pydantic + catch-all validation, RBAC, audit logging) plus UI modal controls.
+     - Verified `ruff`, full `pytest` suite (`142 passed`, including wiki anonymization regression), `tsc --noEmit && vite build`, and `docker compose config -q`.

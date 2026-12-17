@@ -372,6 +372,7 @@ async def stream_chat_turn(
         anon = AnonymizationSession()
         anon.seed_from_runtime_context(
             ctx.raw_settings,
+            runtime_store=ctx.store,
             analyzer_state_dir=ctx.analyzer_state_dir,
             config_dir=ctx.config_dir,
         )

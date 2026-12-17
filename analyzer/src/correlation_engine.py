@@ -17,6 +17,7 @@ import ipaddress
 import logging
 from collections import defaultdict
 from datetime import datetime
+from typing import Any
 
 from .config import AppConfig
 from .device_identity import DeviceIdentityStore, normalize_hostname
@@ -107,19 +108,24 @@ class EndpointCorrelationEngine:
         dedup_cache: DeduplicationCache | None = None,
         known_rules: KnownEndpointRulesStore | None = None,
         identity_store: DeviceIdentityStore | None = None,
+        runtime_store: Any | None = None,
     ) -> None:
         self.config = config
+        self.runtime_store = runtime_store
         self.dedup = dedup_cache or DeduplicationCache(
             ttl_minutes=config.alert_dedup_ttl_minutes,
             state_path=config.state_file_path,
+            runtime_store=runtime_store,
         )
         self.known_rules = known_rules or KnownEndpointRulesStore(
             file_path=config.known_endpoint_rules_path,
+            runtime_store=runtime_store,
         )
         self.identity_store = identity_store or DeviceIdentityStore(
             file_path=config.dhcp_leases_path,
             lease_ttl_hours=config.dhcp_lease_ttl_hours,
             enable_ptr_fallback=config.enable_ptr_fallback,
+            runtime_store=runtime_store,
         )
 
     def _attribute_tier1_flows(

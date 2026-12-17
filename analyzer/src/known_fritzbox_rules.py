@@ -307,15 +307,36 @@ def build_fritzbox_rule_suggestions(
 
 
 class KnownFritzBoxRulesStore:
-    """Hot-reloaded store for `known_fritzbox_rules.json` with CRUD persistence."""
+    """Hot-reloaded store for known FRITZ!Box rules with runtime-store or JSON CRUD persistence."""
 
-    def __init__(self, file_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        file_path: Path | None = None,
+        *,
+        runtime_store: Any | None = None,
+    ) -> None:
         self.file_path = file_path
+        self.runtime_store = runtime_store
         self._file_rules: list[KnownFritzBoxRule] = []
         self._last_mtime_ns: int | None = None
+        self._last_rules_version: int | None = None
         self._load_file_rules()
 
     def _load_file_rules(self) -> None:
+        if self.runtime_store is not None:
+            try:
+                current_ver = int(self.runtime_store.get_rules_version())
+                raw_list = self.runtime_store.list_suppression_rules("fritzbox")
+                self._file_rules = [
+                    KnownFritzBoxRule.model_validate(item)
+                    for item in raw_list
+                    if isinstance(item, dict)
+                ]
+                self._last_rules_version = current_ver
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Failed to load known FRITZ!Box rules from runtime store: %s", exc)
+            return
+
         if not self.file_path or not self.file_path.exists():
             self._file_rules = []
             self._last_mtime_ns = None
@@ -341,7 +362,16 @@ class KnownFritzBoxRulesStore:
             logger.warning("Failed to load known FRITZ!Box rules from %s: %s", self.file_path, exc)
 
     def reload_if_changed(self) -> None:
-        """Reload `known_fritzbox_rules.json` automatically if modified on disk."""
+        """Reload FRITZ!Box rules automatically if changed in runtime store or on disk."""
+        if self.runtime_store is not None:
+            try:
+                current_ver = int(self.runtime_store.get_rules_version())
+                if self._last_rules_version != current_ver:
+                    self._load_file_rules()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Failed to check FRITZ!Box rules version: %s", exc)
+            return
+
         if not self.file_path:
             return
         if not self.file_path.exists():
@@ -357,6 +387,13 @@ class KnownFritzBoxRulesStore:
             pass
 
     def _save_file_rules(self) -> None:
+        if self.runtime_store is not None:
+            rules_payload = [rule.to_file_dict() for rule in self._file_rules]
+            self._last_rules_version = int(
+                self.runtime_store.replace_suppression_rules("fritzbox", rules_payload)
+            )
+            return
+
         if not self.file_path:
             raise ValueError("known_fritzbox_rules_path is not configured.")
         self.file_path.parent.mkdir(parents=True, exist_ok=True)

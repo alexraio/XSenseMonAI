@@ -8,6 +8,7 @@ import time
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from .config import AppConfig
 from .device_identity import DeviceIdentityStore, normalize_hostname, normalize_mac
@@ -40,28 +41,50 @@ def _append_unique_capped(items: list[str], value: str, cap: int = 5) -> None:
 class DeduplicationCache:
     """TTL-based cache to prevent repeated Telegram/AI alerts for the same ongoing offender."""
 
-    def __init__(self, ttl_minutes: int, state_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        ttl_minutes: int,
+        state_path: Path | None = None,
+        runtime_store: Any | None = None,
+    ) -> None:
         self.ttl_seconds = max(0, ttl_minutes * 60)
         self.state_path = state_path
+        self.runtime_store = runtime_store
         self._store: dict[str, float] = {}
         self._load()
 
     def _load(self) -> None:
-        if not self.state_path or not self.state_path.exists():
+        raw: Any | None = None
+        if self.runtime_store is not None:
+            try:
+                raw = self.runtime_store.get_state_blob("dedup_cache")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Could not load deduplication state from runtime store: %s", exc)
+                return
+        elif self.state_path and self.state_path.exists():
+            try:
+                raw = json.loads(self.state_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+                logger.warning("Could not load deduplication state file %s: %s", self.state_path, exc)
+                return
+
+        if not isinstance(raw, dict):
             return
-        try:
-            raw = json.loads(self.state_path.read_text(encoding="utf-8"))
-            now = time.time()
-            if isinstance(raw, dict):
-                self._store = {
-                    str(k): float(v)
-                    for k, v in raw.items()
-                    if isinstance(v, (int, float)) and (now - float(v)) < self.ttl_seconds
-                }
-        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
-            logger.warning("Could not load deduplication state file %s: %s", self.state_path, exc)
+        now = time.time()
+        self._store = {
+            str(k): float(v)
+            for k, v in raw.items()
+            if isinstance(v, (int, float)) and (now - float(v)) < self.ttl_seconds
+        }
 
     def save(self) -> None:
+        if self.runtime_store is not None:
+            try:
+                self.runtime_store.set_state_blob("dedup_cache", self._store)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Could not persist deduplication state to runtime store: %s", exc)
+            return
+
         if not self.state_path:
             return
         try:
@@ -101,20 +124,25 @@ class ZeroTokenFilterEngine:
         dedup_cache: DeduplicationCache | None = None,
         known_flows: KnownFlowsStore | None = None,
         identity_store: DeviceIdentityStore | None = None,
+        runtime_store: Any | None = None,
     ) -> None:
         self.config = config
+        self.runtime_store = runtime_store
         self.dedup = dedup_cache or DeduplicationCache(
             ttl_minutes=config.alert_dedup_ttl_minutes,
             state_path=config.state_file_path,
+            runtime_store=runtime_store,
         )
         self.known_flows = known_flows or KnownFlowsStore(
             file_path=config.known_flows_path,
             inline_expressions=config.whitelist_flows,
+            runtime_store=runtime_store,
         )
         self.identity_store = identity_store or DeviceIdentityStore(
             file_path=config.dhcp_leases_path,
             lease_ttl_hours=config.dhcp_lease_ttl_hours,
             enable_ptr_fallback=config.enable_ptr_fallback,
+            runtime_store=runtime_store,
         )
         self.interface_roles = parse_interface_context(config.pfsense_interface_context)
 

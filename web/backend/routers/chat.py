@@ -167,6 +167,7 @@ def list_selectable_objects(
             hours=168,
             enable_ptr_fallback=False,
             interface_context=str(raw.get("pfsense_interface_context") or ""),
+            store=store,
         )
         for dev in (dev_res.get("devices") or [])[:40]:
             ip = str(dev.get("ip") or "")

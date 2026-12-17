@@ -946,6 +946,7 @@ def build_network_devices(
         hours=hours,
         enable_ptr_fallback=bool(ctx.raw_settings.get("enable_ptr_fallback", True)),
         interface_context=str(ctx.raw_settings.get("pfsense_interface_context") or ""),
+        store=ctx.store,
     )
     devices = list(result.get("devices") or [])
     q = str(query or "").strip().lower()
@@ -987,7 +988,9 @@ def build_active_suppression_rules(
             for chunk in raw_flows_csv.replace("\n", ";").split(";")
             if chunk.strip()
         ]
-        file_flow_store = KnownFlowsStore(file_path=ctx.config_dir / "known_flows.json")
+        file_flow_store = KnownFlowsStore(file_path=None, runtime_store=ctx.store)
+        if not file_flow_store.list_rules() and (ctx.config_dir / "known_flows.json").is_file():
+            file_flow_store = KnownFlowsStore(file_path=ctx.config_dir / "known_flows.json")
         inline_flow_store = KnownFlowsStore(file_path=None, inline_expressions=inline)
         file_rules = file_flow_store.list_rules()
         inline_rules = inline_flow_store.list_rules()
@@ -1001,7 +1004,9 @@ def build_active_suppression_rules(
         }
 
     if norm_kind in {"all", "endpoint"}:
-        ep_store = KnownEndpointRulesStore(file_path=ctx.config_dir / "known_endpoint_rules.json")
+        ep_store = KnownEndpointRulesStore(file_path=None, runtime_store=ctx.store)
+        if not ep_store.list_rules() and (ctx.config_dir / "known_endpoint_rules.json").is_file():
+            ep_store = KnownEndpointRulesStore(file_path=ctx.config_dir / "known_endpoint_rules.json")
         ep_rules = ep_store.list_rules()
         payload["endpoint_rules"] = {
             "count": len(ep_rules),
@@ -1009,7 +1014,9 @@ def build_active_suppression_rules(
         }
 
     if norm_kind in {"all", "fritzbox"}:
-        fb_store = KnownFritzBoxRulesStore(file_path=ctx.config_dir / "known_fritzbox_rules.json")
+        fb_store = KnownFritzBoxRulesStore(file_path=None, runtime_store=ctx.store)
+        if not fb_store.list_rules() and (ctx.config_dir / "known_fritzbox_rules.json").is_file():
+            fb_store = KnownFritzBoxRulesStore(file_path=ctx.config_dir / "known_fritzbox_rules.json")
         fb_rules = fb_store.list_rules()
         payload["fritzbox_rules"] = {
             "count": len(fb_rules),

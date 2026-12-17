@@ -14,7 +14,7 @@ tags:
   - analyzer
   - anonymization
   - privacy-audit
-timestamp: 2026-12-16T19:50:00Z
+timestamp: 2026-12-17T14:30:00Z
 ---
 
 # Python AI Analyzer, Multi-Provider LLM & GeoIP Enrichment
@@ -95,7 +95,7 @@ When the stack runs on Docker Desktop (macOS laptop/desktop), host sleep suspend
 The daemon now:
 
 1. Schedules cycles against a **wall-clock deadline** (`time.time()`), so a cycle starts immediately after the host wakes up.
-2. Persists the end of the last analyzed window in `scheduler_state.json` (next to the dedup cache, on the `analyzer_state` volume via `STATE_FILE_PATH=/app/state/dedup_cache.json`).
+2. Persists the end of the last analyzed window in SQLite `runtime_state_blobs` (`scheduler_state`) via the internal Single-Writer `RuntimeStoreClient` (`RUNTIME_API_URL=http://web:8081`), falling back to `scheduler_state.json` in standalone CLI or isolated FRITZ!Box mode.
 3. Plans contiguous `interval`-sized windows from the cursor to *now* (`plan_analysis_windows`), bounded by `MAX_CATCHUP_MINUTES` (default `1440`). Small scheduling jitter (< 10% of the interval) is merged into a single window; every window is at least one interval long so per-interval thresholds keep their meaning.
 4. Advances the cursor after every analyzed window (including `AI_FAILED`, since the raw fallback alert covered it). A `LOKI_UNAVAILABLE` outcome stops the backfill so the remaining windows are retried on the next cycle. `--dry-run` never moves the cursor; `--lookback-minutes` keeps the legacy fixed-window behaviour.
 

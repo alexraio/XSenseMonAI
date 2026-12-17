@@ -174,9 +174,9 @@ Then open **`http://<docker-host-ip>:8080`** (or **`https://<docker-host-ip>:844
    - **AVM FRITZ!Box Standalone (TR-064)**: Probes `192.168.178.1:49443` and validates credentials, model, firmware, and WAN speeds.
 4. **AI Engine Auto-Discovery**: Scans local **Ollama** (`11434`) and **LM Studio** (`1234`) endpoints or validates **MiniMax / Anthropic / OpenRouter / OpenAI** credentials.
 5. **Web UI-Only or Telegram Alerts**: Telegram notifications are optional—security reports are always available in the Web UI and Loki.
-6. **Suppression Rules & 1-Click Report Suppress (`/rules`, `/reports`)**: Visually add, toggle, and delete `known_flows.json`, `known_endpoint_rules.json`, `known_fritzbox_rules.json`, and Global Whitelists—or apply suggested suppression rules in one click directly inside AI Security Reports.
+6. **Suppression Rules & 1-Click Report Suppress (`/rules`, `/reports`)**: Visually add, toggle, edit, export/import JSON, and delete Known Flows, Endpoint Rules, FRITZ!Box Rules, and Global Whitelists (persisted in SQLite with automatic one-shot migration from legacy `config/known_*.json`)—or apply suggested suppression rules in one click directly inside AI Security Reports.
 7. **Network Devices, Endpoint Agents & Event Explorer (`/network`)**: Inspect discovered LAN hosts (`DHCP` + `Endpoint Agent` + `FRITZ!Box`), monitor connected Go endpoint agents (`online`/`stale`/`offline`), generate/rotate tokens and copy per-OS install commands (macOS, Linux, Windows, QNAP), and search recent Loki events with inline rule suppression.
-8. **Automatic Hot-Reload**: Changing settings or rules in the Web UI updates Vector (`--watch-config` `SIGHUP`), the Python Analyzer, and the FRITZ!Box Collector automatically without manual Docker restarts or mounting `/var/run/docker.sock`.
+8. **Single-Writer SQLite & Automatic Hot-Reload**: `web` owns `xsensemon.db` exclusively and exposes an authenticated Docker-internal Single-Writer API (`:8081`, never published on the host) to `analyzer` and `fritzbox-collector`, propagating configuration, state, and suppression rule updates automatically without container restarts or mounting `/var/run/docker.sock`.
 
 ---
 

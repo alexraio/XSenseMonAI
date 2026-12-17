@@ -298,7 +298,8 @@ def _run_rules_crud_assertions(
     assert admin.delete(f"/api/rules/endpoint/{ep_id}").status_code == 200
     assert admin.delete(f"/api/rules/fritzbox/{fb_id}").status_code == 200
 
-    assert (cfg_dir / "known_flows.json").is_file()
+    assert not (cfg_dir / "known_flows.json").exists()
+    assert store.get_rules_version() > 1
     assert store.list_audit_log(limit=20)
 
 
@@ -369,7 +370,8 @@ def _run_report_suppress_assertions(
     assert admin.patch(f"/api/rules/flows/{saved_id}", json={"enabled": False}).status_code == 200
     rep_disabled = admin.get("/api/reports").json()["reports"][0]
     assert rep_disabled["suggested_rules"][0]["already_suppressed"] is False
-    assert (cfg_dir / "known_flows.json").is_file()
+    assert len(store.list_suppression_rules("flow")) == 1
+    assert not (cfg_dir / "known_flows.json").exists()
 
 
 def test_network_devices_agents_enrollment_and_explorer(

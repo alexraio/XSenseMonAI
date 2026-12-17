@@ -55,7 +55,11 @@ services:
       - STATIC_DIR=/app/static
       - WEB_HTTP_PORT=8080
       - WEB_HTTPS_PORT=8443
-      - ANALYZER_STATE_DIR=/app/analyzer_state
+      - WEB_INTERNAL_PORT=8081
+      - INTERNAL_API_TOKEN_PATH=/app/internal_auth/token
+      - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-}
+      - LEGACY_ANALYZER_STATE_DIR=/app/legacy_analyzer_state
+      - LEGACY_FRITZBOX_STATE_DIR=/app/legacy_fritzbox_state
       - KNOWN_FLOWS_PATH=/app/config/known_flows.json
       - KNOWN_ENDPOINT_RULES_PATH=/app/config/known_endpoint_rules.json
       - KNOWN_FRITZBOX_RULES_PATH=/app/config/known_fritzbox_rules.json
@@ -64,7 +68,9 @@ services:
     volumes:
       - app_data:/app/data
       - runtime_config:/app/runtime
-      - analyzer_state:/app/analyzer_state:ro
+      - internal_auth:/app/internal_auth
+      - analyzer_state:/app/legacy_analyzer_state:ro
+      - fritzbox_state:/app/legacy_fritzbox_state:ro
       - ./config:/app/config
     networks:
       - xsensemon_net
@@ -133,18 +139,13 @@ services:
         required: false
     environment:
       - LOKI_INTERNAL_URL=http://loki:3100
-      - RUNTIME_DB_PATH=/app/data/xsensemon.db
-      # Persist dedup cache + scheduler cursor on the named volume (survives container recreation)
-      - STATE_FILE_PATH=/app/state/dedup_cache.json
-      - KNOWN_FLOWS_PATH=/app/config/known_flows.json
-      - KNOWN_ENDPOINT_RULES_PATH=/app/config/known_endpoint_rules.json
-      - KNOWN_FRITZBOX_RULES_PATH=/app/config/known_fritzbox_rules.json
+      - RUNTIME_API_URL=http://web:8081
+      - INTERNAL_API_TOKEN_PATH=/app/internal_auth/token
+      - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
-      - app_data:/app/data
-      - analyzer_state:/app/state
-      - ./config:/app/config
+      - internal_auth:/app/internal_auth:ro
       - ./analyzer/src:/app/src:ro
       - ./shared/runtime_store:/app/shared/runtime_store:ro
       - ./scripts:/app/scripts:ro
@@ -171,12 +172,12 @@ services:
       - path: .env
         required: false
     environment:
-      - RUNTIME_DB_PATH=/app/data/xsensemon.db
+      - RUNTIME_API_URL=http://web:8081
+      - INTERNAL_API_TOKEN_PATH=/app/internal_auth/token
+      - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-}
       - VECTOR_FRITZBOX_URL=http://vector:5143/v1/fritzbox
-      - FRITZBOX_STATE_FILE=/app/state/fritzbox_collector_state.json
     volumes:
-      - app_data:/app/data
-      - fritzbox_state:/app/state
+      - internal_auth:/app/internal_auth:ro
       - ./shared/runtime_store:/app/shared/runtime_store:ro
     networks:
       - xsensemon_net
@@ -188,6 +189,7 @@ volumes:
   fritzbox_state:
   app_data:
   runtime_config:
+  internal_auth:
 
 networks:
   xsensemon_net:

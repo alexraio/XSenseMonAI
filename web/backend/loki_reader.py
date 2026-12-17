@@ -826,12 +826,18 @@ def fetch_discovered_devices(
     hours: int = 168,
     enable_ptr_fallback: bool = True,
     interface_context: str = "",
+    store: RuntimeStore | None = None,
 ) -> dict[str, Any]:
     """Merge persisted DHCP leases with live Loki DHCP, FRITZ!Box, Endpoint, OUI vendor, and PTR."""
     now = datetime.now(tz=UTC)
     start = now - timedelta(hours=max(1, hours))
     leases_path = analyzer_state_dir / "dhcp_leases.json"
-    identity_store = DeviceIdentityStore(file_path=leases_path, enable_ptr_fallback=False)
+    use_sql_leases = store is not None and store.get_state_blob("dhcp_leases") is not None
+    identity_store = DeviceIdentityStore(
+        file_path=None if use_sql_leases else leases_path,
+        enable_ptr_fallback=False,
+        runtime_store=store if use_sql_leases else None,
+    )
 
     by_ip: dict[str, dict[str, Any]] = {}
     for lease in identity_store.list_leases():
@@ -1165,6 +1171,7 @@ def query_event_explorer(
     minutes: int = 60,
     limit: int = 100,
     analyzer_state_dir: Path | None = None,
+    store: RuntimeStore | None = None,
 ) -> dict[str, Any]:
     """Query recent raw telemetry events from Loki with safe LogQL allowlists."""
     clamped_minutes = max(5, min(1440, int(minutes)))
@@ -1203,7 +1210,10 @@ def query_event_explorer(
         }
 
     leases_by_ip: dict[str, Any] = {}
-    if analyzer_state_dir is not None:
+    if store is not None and store.get_state_blob("dhcp_leases") is not None:
+        id_store = DeviceIdentityStore(runtime_store=store, enable_ptr_fallback=False)
+        leases_by_ip = {lease.ip: lease for lease in id_store.list_leases()}
+    elif analyzer_state_dir is not None:
         leases_path = analyzer_state_dir / "dhcp_leases.json"
         if leases_path.is_file():
             id_store = DeviceIdentityStore(file_path=leases_path, enable_ptr_fallback=False)
@@ -1806,11 +1816,12 @@ def fetch_rule_advisor_suggestions(
     raw_inline = str(raw_settings.get("whitelist_flows") or "")
     inline_exprs = [c.strip() for c in raw_inline.replace("\n", ";").split(";") if c.strip()]
     flows_store = KnownFlowsStore(
-        file_path=config_dir / "known_flows.json",
+        file_path=None,
         inline_expressions=inline_exprs,
+        runtime_store=store,
     )
-    ep_store = KnownEndpointRulesStore(file_path=config_dir / "known_endpoint_rules.json")
-    fb_store = KnownFritzBoxRulesStore(file_path=config_dir / "known_fritzbox_rules.json")
+    ep_store = KnownEndpointRulesStore(file_path=None, runtime_store=store)
+    fb_store = KnownFritzBoxRulesStore(file_path=None, runtime_store=store)
 
     active_ids: set[str] = {r.id for r in flows_store.list_rules(include_disabled=False)}
     active_ids.update(r.id for r in ep_store.list_rules() if r.enabled)
@@ -1818,7 +1829,10 @@ def fetch_rule_advisor_suggestions(
 
     leases_path = analyzer_state_dir / "dhcp_leases.json"
     leases_by_ip: dict[str, Any] = {}
-    if leases_path.is_file():
+    if store.get_state_blob("dhcp_leases") is not None:
+        id_store = DeviceIdentityStore(runtime_store=store, enable_ptr_fallback=False)
+        leases_by_ip = {lease.ip: lease for lease in id_store.list_leases()}
+    elif leases_path.is_file():
         id_store = DeviceIdentityStore(file_path=leases_path, enable_ptr_fallback=False)
         leases_by_ip = {lease.ip: lease for lease in id_store.list_leases()}
 
