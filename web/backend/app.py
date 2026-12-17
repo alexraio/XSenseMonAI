@@ -92,81 +92,98 @@ def create_app(
         Path(env_legacy_fritzbox) if env_legacy_fritzbox else None
     )
 
+    lifespan_lock = asyncio.Lock()
+    lifespan_refs = 0
+    stop_event: asyncio.Event | None = None
+    watchdog_task: asyncio.Task[None] | None = None
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        active_store = store if store is not None else RuntimeStore(resolved_db)
-        active_store.migrate_legacy_json_state(
-            config_dir=resolved_config_dir,
-            legacy_analyzer_state_dir=resolved_legacy_analyzer,
-            legacy_fritzbox_state_dir=resolved_legacy_fritzbox,
-            rename_migrated_rules=True,
-        )
-        app.state.store = active_store
-        app.state.loki_url = resolved_loki
-        app.state.vector_url = resolved_vector_url
-        app.state.vector_template_path = resolved_tpl
-        app.state.vector_runtime_path = resolved_vec
-        app.state.cert_dir = resolved_certs
-        app.state.config_dir = resolved_config_dir
-        app.state.analyzer_state_dir = resolved_analyzer_state_dir
+        nonlocal lifespan_refs, stop_event, watchdog_task
+        async with lifespan_lock:
+            lifespan_refs += 1
+            if lifespan_refs == 1:
+                active_store = store if store is not None else RuntimeStore(resolved_db)
+                active_store.migrate_legacy_json_state(
+                    config_dir=resolved_config_dir,
+                    legacy_analyzer_state_dir=resolved_legacy_analyzer,
+                    legacy_fritzbox_state_dir=resolved_legacy_fritzbox,
+                    rename_migrated_rules=True,
+                )
+                app.state.store = active_store
+                app.state.loki_url = resolved_loki
+                app.state.vector_url = resolved_vector_url
+                app.state.vector_template_path = resolved_tpl
+                app.state.vector_runtime_path = resolved_vec
+                app.state.cert_dir = resolved_certs
+                app.state.config_dir = resolved_config_dir
+                app.state.analyzer_state_dir = resolved_analyzer_state_dir
 
-        wd = TelemetryWatchdog(
-            store=active_store,
-            loki_url=resolved_loki,
-            vector_url=resolved_vector_url,
-        )
-        app.state.watchdog = wd
+                wd = TelemetryWatchdog(
+                    store=active_store,
+                    loki_url=resolved_loki,
+                    vector_url=resolved_vector_url,
+                )
+                app.state.watchdog = wd
 
-        raw = active_store.get_raw_settings()
-        if raw.get("web_https_enabled", True):
-            ensure_tls_certificate(
-                resolved_certs,
-                public_host=str(raw.get("web_public_host") or ""),
-            )
-
-        if resolved_tpl is not None and resolved_vec is not None and resolved_tpl.is_file():
-            render_vector_runtime_config(resolved_tpl, resolved_vec, raw)
-
-        active_store.upsert_service_status(
-            service="web",
-            status="running",
-            applied_config_version=active_store.get_config_version(),
-            detail="Web Control Plane ready",
-        )
-
-        stop_event = asyncio.Event()
-        watchdog_task: asyncio.Task[None] | None = None
-
-        async def _watchdog_loop() -> None:
-            # Delay initial probe slightly to let sibling containers finish booting
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(stop_event.wait(), timeout=10.0)
-            while not stop_event.is_set():
-                try:
-                    await asyncio.to_thread(wd.run_once)
-                except Exception as exc:  # noqa: BLE001
-                    import logging
-
-                    logging.getLogger("xsensemon.watchdog").warning(
-                        "Watchdog background pass error: %s", exc
-                    )
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(
-                        stop_event.wait(),
-                        timeout=float(DEFAULT_WATCHDOG_INTERVAL_SECONDS),
+                raw = active_store.get_raw_settings()
+                if raw.get("web_https_enabled", True):
+                    ensure_tls_certificate(
+                        resolved_certs,
+                        public_host=str(raw.get("web_public_host") or ""),
                     )
 
-        if resolved_watchdog_loop:
-            watchdog_task = asyncio.create_task(_watchdog_loop())
+                if resolved_tpl is not None and resolved_vec is not None and resolved_tpl.is_file():
+                    render_vector_runtime_config(resolved_tpl, resolved_vec, raw)
+
+                active_store.upsert_service_status(
+                    service="web",
+                    status="running",
+                    applied_config_version=active_store.get_config_version(),
+                    detail="Web Control Plane ready",
+                )
+
+                stop_event = asyncio.Event()
+                local_stop = stop_event
+
+                async def _watchdog_loop() -> None:
+                    # Delay initial probe slightly to let sibling containers finish booting
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(local_stop.wait(), timeout=10.0)
+                    while not local_stop.is_set():
+                        try:
+                            await asyncio.to_thread(wd.run_once)
+                        except Exception as exc:  # noqa: BLE001
+                            import logging
+
+                            logging.getLogger("xsensemon.watchdog").warning(
+                                "Watchdog background pass error: %s", exc
+                            )
+                        with contextlib.suppress(TimeoutError):
+                            await asyncio.wait_for(
+                                local_stop.wait(),
+                                timeout=float(DEFAULT_WATCHDOG_INTERVAL_SECONDS),
+                            )
+
+                if resolved_watchdog_loop:
+                    watchdog_task = asyncio.create_task(_watchdog_loop())
 
         try:
             yield
         finally:
-            stop_event.set()
-            if watchdog_task is not None:
-                watchdog_task.cancel()
+            task_to_cancel: asyncio.Task[None] | None = None
+            async with lifespan_lock:
+                lifespan_refs = max(0, lifespan_refs - 1)
+                if lifespan_refs == 0:
+                    if stop_event is not None:
+                        stop_event.set()
+                    task_to_cancel = watchdog_task
+                    watchdog_task = None
+                    stop_event = None
+            if task_to_cancel is not None:
+                task_to_cancel.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
-                    await watchdog_task
+                    await task_to_cancel
 
     app = FastAPI(
         title="XSenseMon Control Plane API",

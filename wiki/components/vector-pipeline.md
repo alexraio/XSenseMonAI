@@ -41,6 +41,7 @@ The `pfsensemon-vector` container (`timberio/vector:0.39.0-alpine`) is the inges
    - Enforces fail-closed `Authorization: Bearer <ENDPOINT_INGEST_TOKEN>` validation (`ENDPOINT_ALLOW_UNAUTHENTICATED=false` by default) and immediately strips `.authorization` (`del(.authorization)`) before shipping to Loki (`{app="endpoint_audit"}`, 128 MB disk buffer).
 7. **Docker-Internal Vector API (`api.enabled: true` on `0.0.0.0:8686`)**:
    - Exposes `GET /health` exclusively on the internal `xsensemon_net` Docker network (never published on the host) so the Web UI Telemetry Watchdog can verify Vector pipeline liveness deterministically.
+   - `docker-compose.yml` also passes `VECTOR_API_ENABLED=true` and `VECTOR_API_ADDRESS=0.0.0.0:8686` so clean container starts bind `0.0.0.0:8686` rather than inheriting a SIGHUP `--watch-config` `127.0.0.1:8686` bind quirk seen in Vector 0.39.0 when enabling `api:` dynamically.
 
 ---
 

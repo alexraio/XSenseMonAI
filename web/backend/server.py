@@ -78,6 +78,7 @@ async def _serve_dual() -> None:
             ssl_keyfile=str(key_path),
             log_level="info",
             proxy_headers=True,
+            lifespan="off",
         )
         servers.append(uvicorn.Server(https_cfg))
         logger.info(

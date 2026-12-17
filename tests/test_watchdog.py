@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -381,3 +383,104 @@ def test_watchdog_web_api_endpoints_and_rbac(tmp_path: Path) -> None:
         chk = admin.post("/api/watchdog/check")
         assert chk.status_code == 200
         assert "checks" in chk.json()
+
+
+def test_watchdog_incident_dedup_and_self_healing(tmp_path: Path) -> None:
+    store = RuntimeStore(tmp_path / "xsensemon.db")
+    store.update_settings({"setup_completed": True}, actor="admin")
+
+    first_id = store.open_watchdog_incident(
+        check_key="vector_health",
+        target="vector",
+        severity="CRITICAL",
+        title="Vector Log Pipeline alert",
+        detail="Connection refused #1",
+        opened_at="2026-12-17T15:21:28+00:00",
+    )
+    second_id = store.open_watchdog_incident(
+        check_key="vector_health",
+        target="vector",
+        severity="CRITICAL",
+        title="Vector Log Pipeline alert",
+        detail="Connection refused #2",
+        opened_at="2026-12-17T15:21:29+00:00",
+    )
+    assert second_id == first_id
+    assert len(store.get_open_watchdog_incidents()) == 1
+    assert store.get_open_watchdog_incidents()[0]["detail"] == "Connection refused #2"
+
+    # Simulate pre-existing legacy duplicate row in SQLite
+    with sqlite3.connect(tmp_path / "xsensemon.db") as conn:
+        conn.execute(
+            """
+            INSERT INTO watchdog_incidents (
+                id, check_key, target, severity, status, title, detail, opened_at
+            ) VALUES (?, ?, ?, ?, 'firing', ?, ?, ?)
+            """,
+            (
+                "legacydup0001",
+                "vector_health",
+                "vector",
+                "CRITICAL",
+                "Vector Log Pipeline alert",
+                "Legacy duplicate",
+                "2026-12-17T15:21:28+00:00",
+            ),
+        )
+        conn.commit()
+    assert len(store.get_open_watchdog_incidents()) == 2
+
+    dispatcher = _FakeDispatcher()
+    now = datetime(2026, 12, 17, 15, 30, 0, tzinfo=UTC)
+    wd = TelemetryWatchdog(
+        store=store,
+        loki_url="http://loki:3100",
+        vector_url="http://vector:8686",
+        loki_ready_probe=lambda: (True, "OK"),
+        vector_health_probe=lambda: (True, "Vector /health 200 OK"),
+        loki_latest_ts_probe=lambda _q, _n: now,
+        dispatcher_factory=lambda _raw: dispatcher,
+        started_at=now - timedelta(minutes=1),
+    )
+
+    res = wd.run_once(now=now)
+    assert res["active_incidents"] == []
+    assert store.get_open_watchdog_incidents() == []
+    resolved = [i for i in store.list_watchdog_incidents() if i["check_key"] == "vector_health"]
+    assert len(resolved) == 2
+    assert all(inc["status"] == "resolved" for inc in resolved)
+    recovered_events = [e for e in dispatcher.events if e["event_type"] == "recovered"]
+    assert len(recovered_events) == 1
+    assert recovered_events[0]["target"] == "vector"
+
+
+def test_dual_lifespan_guard_and_server_config(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    server_src = (repo_root / "web/backend/server.py").read_text(encoding="utf-8")
+    assert 'lifespan="off"' in server_src
+
+    app = create_app(
+        db_path=tmp_path / "xsensemon.db",
+        cert_dir=tmp_path / "certs",
+        config_dir=tmp_path / "config",
+        analyzer_state_dir=tmp_path / "state",
+        static_dir=tmp_path / "static_missing",
+        enable_watchdog_loop=False,
+    )
+
+    async def _exercise_nested_lifespans() -> tuple[int, int]:
+        async with app.router.lifespan_context(app):
+            wd1 = id(app.state.watchdog)
+            async with app.router.lifespan_context(app):
+                wd2 = id(app.state.watchdog)
+                return wd1, wd2
+
+    first_wd_id, second_wd_id = asyncio.run(_exercise_nested_lifespans())
+    assert first_wd_id == second_wd_id
+
+
+def test_docker_compose_vector_api_env() -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    compose_text = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "VECTOR_API_ENABLED=true" in compose_text
+    assert "VECTOR_API_ADDRESS=0.0.0.0:8686" in compose_text
