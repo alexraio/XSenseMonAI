@@ -486,3 +486,20 @@ Every endpoint event shipped to Vector `POST /v1/events` (gzipped JSON array or 
   - Idempotent one-shot `migrate_legacy_json_state()` imports legacy state blobs read-only and renames migrated `config/known_*.json` to `*.json.migrated` after transaction commit.
   - Added `GET /api/rules/export` and `POST /api/rules/import` (merge/replace with Pydantic + catch-all validation) plus `Export JSON` / `Import JSON` UI controls in `RulesPage.tsx`.
 
+---
+
+## 16. 1-Click Encrypted Backup & Restore (`feature/encrypted-backup-restore`)
+
+### 16.1 Architecture & Security Guarantees
+- **Portable AEAD Archive Format (`.xsb`, `shared/runtime_store/backup.py`)**:
+  - Binary envelope: `XSB1` magic + 4-byte big-endian header length + compact JSON header (authenticated as AES-GCM AAD) + `AES-256-GCM` ciphertext over a compressed `tar.gz` containing `manifest.json`, `xsensemon.db`, and `secrets.json`.
+  - Key derivation via `hashlib.scrypt` (`N=32768, r=8, p=1`, passphrase length `12..256`).
+  - **Cross-Host Secret Portability**: Never exports `.secret.key` or active `sessions`. Secrets are decrypted inside the AEAD envelope on export (`settings.value` blanked in the staged DB) and re-encrypted with the destination host's local `SecretBox` (`.secret.key`) during restore.
+- **Full vs. Config-Only Modes & Clean Reset Restore**:
+  - **Full** (default): backs up the complete `xsensemon.db` snapshot (`sqlite3.Connection.backup()`).
+  - **Config-only**: excludes `ai_reports`, `chat_sessions`, `chat_messages`, `audit_log`, `llm_privacy_audit`, and `manual_triggers`.
+  - Both modes execute a clean full reset via `sqlite3.Connection.backup()` after saving a local `pre_restore_backup.db` safety snapshot, verifying `PRAGMA integrity_check == 'ok'`, enforcing at least 1 active admin account, bumping `config_version`/`rules_version`, reloading Vector (`--watch-config`), regenerating self-signed TLS certs if enabled, and clearing active sessions.
+- **Dual Entry Points (`web/backend/routers/backup.py`, `EncryptedBackupModals.tsx`)**:
+  - **Settings → System** (`admin` only): Export (Full / Config-only) and 2-step Inspect → Confirm Restore.
+  - **Bootstrap Disaster Recovery** (`BootstrapPage.tsx`, `/api/bootstrap/backup/inspect` & `/restore`): enabled strictly when `has_any_user() == False` (`409 Conflict` once bootstrapped) and protected by IP rate limiting.
+

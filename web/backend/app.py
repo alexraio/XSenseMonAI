@@ -14,6 +14,7 @@ from runtime_store import RuntimeStore, render_vector_runtime_config
 
 from .routers import (
     auth,
+    backup,
     chat,
     dashboard,
     discovery,
@@ -133,6 +134,7 @@ def create_app(
         return {"status": "ok"}
 
     app.include_router(auth.router)
+    app.include_router(backup.router)
     app.include_router(discovery.router)
     app.include_router(settings.router)
     app.include_router(dashboard.router)

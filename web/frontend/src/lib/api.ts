@@ -437,6 +437,43 @@ export type ChatStreamEvent =
   | { type: 'done'; message: ChatMessage; session_title: string }
   | { type: 'error'; message: string }
 
+export interface EncryptedBackupManifest {
+  format_version: number
+  mode: 'full' | 'config_only'
+  created_at: string
+  router_source: string
+  config_version: number
+  rules_version: number
+  db_sha256: string
+  archive_size_bytes?: number
+  counts: {
+    users: number
+    api_keys: number
+    settings: number
+    suppression_rules: number
+    state_blobs: number
+    ai_reports: number
+    chat_sessions: number
+    privacy_audit: number
+    audit_log: number
+  }
+}
+
+export interface BackupInspectResponse {
+  ok: boolean
+  manifest: EncryptedBackupManifest
+}
+
+export interface BackupRestoreResponse {
+  ok: boolean
+  relogin_required: boolean
+  vector_reloaded: boolean
+  manifest: EncryptedBackupManifest
+  config_version: number
+  rules_version: number
+  safety_snapshot: string
+}
+
 export class ApiError extends Error {
   status: number
   constructor(status: number, message: string) {
@@ -447,7 +484,7 @@ export class ApiError extends Error {
 
 async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
-  if (init.body && !headers.has('Content-Type')) {
+  if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
   const resp = await fetch(url, {
@@ -947,5 +984,49 @@ export const api = {
     if (params.source) q.set('source', params.source)
     if (params.privacy_status) q.set('privacy_status', params.privacy_status)
     return `/api/privacy-audit/export?${q.toString()}`
+  },
+
+  downloadEncryptedBackup: async (body: {
+    passphrase: string
+    mode: 'full' | 'config_only'
+  }): Promise<{ blob: Blob; filename: string }> => {
+    const resp = await fetch('/api/system/backup/encrypted/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(body),
+    })
+    if (!resp.ok) {
+      const errData = (await resp.json().catch(() => null)) as Record<string, unknown> | null
+      const detail =
+        (errData && (errData.detail || errData.message)) ||
+        `HTTP ${resp.status} ${resp.statusText}`
+      throw new ApiError(resp.status, String(detail))
+    }
+    const disposition = resp.headers.get('content-disposition') || ''
+    const match = /filename="?([^";]+)"?/i.exec(disposition)
+    const filename = match?.[1] || `xsensemon-backup-${body.mode}.xsb`
+    const blob = await resp.blob()
+    return { blob, filename }
+  },
+
+  inspectEncryptedBackup: (file: File, passphrase: string, bootstrap = false) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    fd.append('passphrase', passphrase)
+    return request<BackupInspectResponse>(
+      bootstrap ? '/api/bootstrap/backup/inspect' : '/api/system/backup/encrypted/inspect',
+      { method: 'POST', body: fd },
+    )
+  },
+
+  restoreEncryptedBackup: (file: File, passphrase: string, bootstrap = false) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    fd.append('passphrase', passphrase)
+    return request<BackupRestoreResponse>(
+      bootstrap ? '/api/bootstrap/backup/restore' : '/api/system/backup/encrypted/restore',
+      { method: 'POST', body: fd },
+    )
   },
 }
