@@ -25,13 +25,14 @@ import {
   EncryptedBackupExportModal,
   EncryptedBackupRestoreModal,
 } from '@/components/backup/EncryptedBackupModals'
-import { AppShell } from '@/components/layout/AppShell'
+import { AppShell, type SidebarItem } from '@/components/layout/AppShell'
 import { PrivacyAuditPayloadModal } from '@/components/privacy/PrivacyAuditPayloadModal'
 import {
   Badge,
   Button,
   Card,
   DataTableWrapper,
+  HelpPopover,
   Input,
   KeyValueRow,
   KeyValueTable,
@@ -319,13 +320,43 @@ export function SettingsPage() {
   const routerTabLabel =
     unconfiguredCount > 0 ? `Router & Network (${unconfiguredCount} new)` : 'Router & Network'
 
-  const sidebarItems = [
-    { id: 'router', label: routerTabLabel, icon: <Network className="h-3.5 w-3.5" /> },
-    { id: 'ai', label: 'AI Engine', icon: <Cpu className="h-3.5 w-3.5" /> },
-    { id: 'privacy', label: 'Privacy Audit', icon: <ShieldCheck className="h-3.5 w-3.5" /> },
-    { id: 'notifications', label: 'Notifications', icon: <Bell className="h-3.5 w-3.5" /> },
-    { id: 'detection', label: 'Detection & Lifecycle', icon: <Sliders className="h-3.5 w-3.5" /> },
-    { id: 'system', label: 'System & TLS', icon: <Server className="h-3.5 w-3.5" /> },
+  const sidebarItems: SidebarItem[] = [
+    {
+      id: 'router',
+      label: routerTabLabel,
+      icon: <Network className="h-3.5 w-3.5" />,
+      tooltipTopic: 'settings_router',
+    },
+    {
+      id: 'ai',
+      label: 'AI Engine',
+      icon: <Cpu className="h-3.5 w-3.5" />,
+      tooltipTopic: 'settings_ai',
+    },
+    {
+      id: 'privacy',
+      label: 'Privacy Audit',
+      icon: <ShieldCheck className="h-3.5 w-3.5" />,
+      tooltipTopic: 'settings_privacy',
+    },
+    {
+      id: 'notifications',
+      label: 'Notifications',
+      icon: <Bell className="h-3.5 w-3.5" />,
+      tooltipTopic: 'settings_notifications',
+    },
+    {
+      id: 'detection',
+      label: 'Detection & Lifecycle',
+      icon: <Sliders className="h-3.5 w-3.5" />,
+      tooltipTopic: 'settings_detection',
+    },
+    {
+      id: 'system',
+      label: 'System & TLS',
+      icon: <Server className="h-3.5 w-3.5" />,
+      tooltipTopic: 'settings_system',
+    },
   ]
 
   const tabs = sidebarItems.map((i) => ({ id: i.id, label: i.label }))
@@ -395,6 +426,7 @@ export function SettingsPage() {
                     <>
                       <KeyValueRow
                         label="Upstream FRITZ!Box / Router DMZ (Double-NAT)"
+                        helpTopic="double_nat_dmz"
                         hint="Enable when pfSense WAN sits behind an upstream ISP router/FRITZ!Box. Keeps FRITZ!Box collector in Standby."
                       >
                         <Switch
@@ -414,6 +446,7 @@ export function SettingsPage() {
                       )}
                       <KeyValueRow
                         label="pfSense WAN Interfaces"
+                        helpTopic="wan_interfaces"
                         hint="Changes trigger automatic Vector --watch-config reload."
                       >
                         <Input
@@ -422,7 +455,10 @@ export function SettingsPage() {
                           className="font-mono"
                         />
                       </KeyValueRow>
-                      <KeyValueRow label="Interface Context (iface:Label:CIDR)">
+                      <KeyValueRow
+                        label="Interface Context (iface:Label:CIDR)"
+                        helpTopic="interface_context"
+                      >
                         <Input
                           value={strVal('pfsense_interface_context')}
                           onChange={(e) => setVal('pfsense_interface_context', e.target.value)}
@@ -769,7 +805,7 @@ export function SettingsPage() {
                     </>
                   )}
 
-                  <KeyValueRow label="Reasoning Effort">
+                  <KeyValueRow label="Reasoning Effort" helpTopic="llm_reasoning_effort">
                     <Select
                       value={strVal('llm_reasoning_effort')}
                       onChange={(e) => setVal('llm_reasoning_effort', e.target.value)}
@@ -801,7 +837,10 @@ export function SettingsPage() {
                       className="w-32 font-mono tabular-nums"
                     />
                   </KeyValueRow>
-                  <KeyValueRow label="Structured Output (JSON Schema)">
+                  <KeyValueRow
+                    label="Structured Output (JSON Schema)"
+                    helpTopic="llm_structured_output"
+                  >
                     <Switch
                       checked={boolVal('llm_structured_output', true)}
                       onCheckedChange={(v) => setVal('llm_structured_output', v)}
@@ -829,6 +868,7 @@ export function SettingsPage() {
                   </KeyValueRow>
                   <KeyValueRow
                     label="Anonymize Data (Cloud Models)"
+                    helpTopic="cloud_anonymization"
                     hint="Replaces local IPs, CIDRs, own WAN IP, hostnames, MACs, WWNs, emails, and local usernames with stand-ins (LAN-IP-1, HOST-1, MAC-1...) before sending data to cloud LLMs, and restores real values locally. Automatically bypassed for local LLMs."
                   >
                     {(() => {
@@ -905,6 +945,7 @@ export function SettingsPage() {
                     </KeyValueRow>
                     <KeyValueRow
                       label="Allow Read-Only Users"
+                      helpTopic="xsensebot_readonly"
                       hint="Off = Administrators only. Enable carefully with cloud APIs, as interactive queries consume tokens."
                     >
                       <Switch
@@ -1104,6 +1145,7 @@ export function SettingsPage() {
                 <KeyValueTable>
                   <KeyValueRow
                     label="Audit Log Retention (days)"
+                    helpTopic="privacy_audit_retention"
                     hint="Records older than this period (1–3650 days, max 2,000 rows) are pruned automatically."
                     action={
                       <div className="flex flex-wrap items-center gap-2">
@@ -1578,7 +1620,7 @@ export function SettingsPage() {
               <div className="space-y-4">
                 <h1 className="text-[15px] font-semibold">Detection Thresholds &amp; Lifecycle</h1>
                 <KeyValueTable>
-                  <KeyValueRow label="Monitoring Lifecycle Mode">
+                  <KeyValueRow label="Monitoring Lifecycle Mode" helpTopic="monitoring_mode">
                     <Select
                       value={strVal('monitoring_mode', 'auto')}
                       onChange={(e) => setVal('monitoring_mode', e.target.value)}
@@ -1607,7 +1649,7 @@ export function SettingsPage() {
                       className="w-28 font-mono tabular-nums"
                     />
                   </KeyValueRow>
-                  <KeyValueRow label="WAN Block Hit Threshold">
+                  <KeyValueRow label="WAN Block Hit Threshold" helpTopic="zero_token_thresholds">
                     <Input
                       type="number"
                       min={1}
@@ -1625,7 +1667,7 @@ export function SettingsPage() {
                       className="w-28 font-mono tabular-nums"
                     />
                   </KeyValueRow>
-                  <KeyValueRow label="Alert Dedup Cooldown (minutes)">
+                  <KeyValueRow label="Alert Dedup Cooldown (minutes)" helpTopic="zero_token_thresholds">
                     <Input
                       type="number"
                       min={0}
@@ -1682,6 +1724,7 @@ export function SettingsPage() {
                       <div className="flex items-center gap-2 text-[13.5px] font-semibold">
                         <Lock className="h-4 w-4 text-[var(--accent)]" />
                         <span>Encrypted Backup &amp; Restore (.xsb)</span>
+                        <HelpPopover topic="encrypted_backup" />
                       </div>
                       <p className="mt-0.5 text-[12px] text-[var(--text-secondary)]">
                         Create a portable AES-256-GCM archive of your database and re-encrypted
@@ -1779,6 +1822,7 @@ export function SettingsPage() {
                       <h2 className="flex items-center gap-2 text-[14.5px] font-semibold">
                         <Activity className="h-4 w-4 text-[var(--accent)]" />
                         <span>Telemetry Silence Watchdog (&ldquo;Dead Man&apos;s Switch&rdquo;)</span>
+                        <HelpPopover topic="watchdog_timers" />
                       </h2>
                       <p className="text-[12px] text-[var(--text-secondary)]">
                         Zero-Token monitoring for router telemetry silence, Loki/Vector health,

@@ -658,6 +658,7 @@ export function WizardPage() {
                 <KeyValueTable>
                   <KeyValueRow
                     label="Behind Upstream Router / FRITZ!Box DMZ"
+                    helpTopic="double_nat_dmz"
                     hint="Enable when pfSense WAN has a private RFC1918 IP behind an upstream ISP router or FRITZ!Box Exposed Host."
                   >
                     <div className="flex items-center gap-3">
@@ -700,6 +701,7 @@ export function WizardPage() {
 
                   <KeyValueRow
                     label="pfSense WAN Interfaces"
+                    helpTopic="wan_interfaces"
                     hint="Comma-separated interface names (e.g. wan,igc0,igb0,pppoe0)."
                   >
                     <Input
@@ -710,6 +712,7 @@ export function WizardPage() {
                   </KeyValueRow>
                   <KeyValueRow
                     label="Interface Context (optional)"
+                    helpTopic="interface_context"
                     hint="Format: iface:Label:CIDR (auto-filled by syslog discovery)."
                   >
                     <Input
@@ -1017,6 +1020,7 @@ export function WizardPage() {
 
               <KeyValueRow
                 label="Anonymize Data (Cloud Models)"
+                helpTopic="cloud_anonymization"
                 hint="Masks local IPs, CIDRs, own WAN IP, hostnames, MACs, WWNs, emails, and local usernames before sending data to cloud LLMs and restores real values locally."
               >
                 {(() => {
@@ -1310,6 +1314,11 @@ export function WizardPage() {
                     Double-NAT DMZ ({dmzSubnet})
                   </Badge>
                 )}
+              </KeyValueRow>
+              <KeyValueRow label="Monitoring Lifecycle" helpTopic="monitoring_mode">
+                <span className="text-[var(--text-secondary)]">
+                  Auto (48h Onboarding &rarr; Steady-State)
+                </span>
               </KeyValueRow>
               <KeyValueRow label="AI Engine">
                 <span className="font-mono">

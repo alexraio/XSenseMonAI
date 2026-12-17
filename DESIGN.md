@@ -518,3 +518,22 @@ Every endpoint event shipped to Vector `POST /v1/events` (gzipped JSON array or 
   - Transitions: `ok -> grace -> firing -> reminder -> resolved`, persisted in `runtime_state_blobs['watchdog_state']` and `watchdog_incidents` (capped at `200` resolved rows).
   - Delivers Zero-Token Telegram & Email alerts (`send_watchdog_alert`) on `firing`, optional `reminder` (`watchdog_reminder_cooldown_minutes=360`, muted by admin `Acknowledge`), and `recovered` with total downtime (`watchdog_send_recovery=true`).
 
+---
+
+## 18. Contextual Web UI Documentation via Tooltips (`feature/contextual-tooltips`) & Backlog Decisions
+
+### 18.1 Decision on 1-Click AI Report Feedback (Backlog Item 4 — Declined)
+- During `/grill-me` architectural review, **Item 4 (1-Click AI Report Feedback: `True Positive` / `False Positive` / `Noisy`)** was deliberately **declined and archived (YAGNI)**:
+  - **Self-blinding & click-fatigue risk**: Non-SOC users encountering unfamiliar technical alerts could click `Noisy` or `False Positive` to dismiss items, biasing future Rule Advisor prioritization or self-reinforcement loops toward hiding genuine threats.
+  - **Taxonomy ambiguity & low statistical sample size**: Steady-State homelab deployments produce too few alerts per week for statistically meaningful per-model precision comparisons, while ambiguous SIEM labels confuse operators.
+  - **Safer existing alternatives**: Operators already have `Review & Suppress` (with explicit pattern inspection and broad-wildcard guards) and **XSenseBot** (`Ask XSenseBot` read-only Q&A) to understand an alert before suppressing anything.
+
+### 18.2 Contextual Web UI Tooltips Architecture (Backlog Item 2)
+- **Centralized Typed Registry (`web/frontend/src/lib/helpContent.ts`)**: Single source of truth defining `NAV_TOOLTIPS` (19 single-line navigation hints) and `HELP_TOPICS` (32 surgical concepts and non-obvious settings with plain-English `title`, `summary`, optional `caution`, and optional `example` using only RFC 1918 / RFC 5737 documentation addresses).
+- **Dual Interaction Model (`web/frontend/src/components/ui/HelpTooltip.tsx`)**:
+  - **`NavTooltip`**: Attached directly to topbar `NavLink`s and sidebar buttons using native `popover="hint"` + `interestfor` + CSS Anchor Positioning (`position-area` / `anchor()`), opening on hover/focus with a `300ms` start delay (`0ms` across adjacent `.xsm-nav-group` items).
+  - **`HelpPopover`**: Discrete `?` (`HelpCircle`) trigger rendered beside key concepts and settings (including `KeyValueRow helpTopic=...`), opening **strictly on click / Enter / Space** (never on hover) via native `popover="auto"` + `commandfor="toggle-popover"`, staying open until dismissed (`Escape`, outside click, or close button returning focus to trigger).
+- **Conditional Polyfills (`web/frontend/src/lib/webPlatformPolyfills.ts`)**: Feature-detects `HTMLElement.prototype.popover`, `HTMLButtonElement.prototype.commandForElement`, `HTMLButtonElement.prototype.interestForElement`, and `CSS.supports('anchor-name: --a')` at startup, dynamically importing `@oddbird/popover-polyfill`, `invokers-polyfill`, `interestfor`, and `@oddbird/css-anchor-positioning` only when native browser support is missing (plus a `beforetoggle` `hint -> auto` guard for Safari).
+- **Coverage**: Wired across `AppShell.tsx`, `DashboardPage.tsx`, `NetworkPage.tsx`, `ReportsPage.tsx`, `RulesPage.tsx`, `SettingsPage.tsx`, and `WizardPage.tsx` without adding a global hide-tooltips toggle (YAGNI).
+
+

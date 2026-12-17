@@ -17,6 +17,7 @@ import {
   Button,
   Card,
   DataTableWrapper,
+  HelpPopover,
   StatusDot,
   useToast,
 } from '@/components/ui/Primitives'
@@ -124,7 +125,10 @@ export function DashboardPage() {
                 <>
                   <Badge tone="info">{data.router_source.toUpperCase()}</Badge>
                   {data.pfsense_double_nat_dmz && <Badge tone="warn">Double-NAT DMZ</Badge>}
-                  <Badge tone="neutral">Mode: {data.monitoring_mode}</Badge>
+                  <Badge tone="neutral" className="inline-flex items-center gap-1">
+                    <span>Mode: {data.monitoring_mode}</span>
+                    <HelpPopover topic="monitoring_mode" />
+                  </Badge>
                   <Badge tone="neutral">
                     LLM: {data.llm_provider} / {data.llm_model}
                   </Badge>
@@ -165,15 +169,18 @@ export function DashboardPage() {
             </Button>
 
             {user?.role === 'admin' && (
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={Boolean(activeTriggerId)}
-                onClick={handleRunAnalysis}
-              >
-                <Play className="h-3.5 w-3.5" />
-                {activeTriggerId ? 'Running Analysis...' : 'Run Analysis Now'}
-              </Button>
+              <div className="flex items-center gap-1">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={Boolean(activeTriggerId)}
+                  onClick={handleRunAnalysis}
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  {activeTriggerId ? 'Running Analysis...' : 'Run Analysis Now'}
+                </Button>
+                <HelpPopover topic="run_analysis_now" align="end" />
+              </div>
             )}
           </div>
         </div>
@@ -195,6 +202,7 @@ export function DashboardPage() {
                     Telemetry Silence Watchdog: {watchdogQuery.data.active_incidents.length} Active
                     Alert(s)
                   </span>
+                  <HelpPopover topic="telemetry_watchdog" />
                 </div>
                 <div className="flex items-center gap-2">
                   {user?.role === 'admin' && (
@@ -259,6 +267,7 @@ export function DashboardPage() {
                 <span className="font-medium text-[var(--text-primary)]">
                   Dead Man&apos;s Switch Active
                 </span>
+                <HelpPopover topic="telemetry_watchdog" />
                 <span className="text-[var(--text-secondary)]">
                   All {watchdogQuery.data.checks.length || 0} monitored check(s) healthy
                   {watchdogQuery.data.watched_agents.length > 0
@@ -299,8 +308,9 @@ export function DashboardPage() {
           </Card>
 
           <Card className="p-4">
-            <div className="text-[11.5px] font-medium uppercase tracking-wide text-[var(--text-secondary)]">
-              Tier 1 / Outbound
+            <div className="flex items-center gap-1.5 text-[11.5px] font-medium uppercase tracking-wide text-[var(--text-secondary)]">
+              <span>Tier 1 / Outbound</span>
+              <HelpPopover topic="tier_1_outbound" />
             </div>
             <div className="tabular-nums mt-1.5 font-mono text-[22px] font-semibold text-[var(--status-crit)]">
               {isLoading ? '—' : (data?.kpis.tier1_events ?? 0).toLocaleString()}
@@ -308,8 +318,9 @@ export function DashboardPage() {
           </Card>
 
           <Card className="p-4">
-            <div className="text-[11.5px] font-medium uppercase tracking-wide text-[var(--text-secondary)]">
-              Tier 2 / Auth &amp; Pass
+            <div className="flex items-center gap-1.5 text-[11.5px] font-medium uppercase tracking-wide text-[var(--text-secondary)]">
+              <span>Tier 2 / Auth &amp; Pass</span>
+              <HelpPopover topic="tier_2_auth" />
             </div>
             <div className="tabular-nums mt-1.5 font-mono text-[22px] font-semibold text-[var(--status-warn)]">
               {isLoading ? '—' : (data?.kpis.tier2_events ?? 0).toLocaleString()}
@@ -317,8 +328,9 @@ export function DashboardPage() {
           </Card>
 
           <Card className="p-4">
-            <div className="text-[11.5px] font-medium uppercase tracking-wide text-[var(--text-secondary)]">
-              Tier 3 / WAN Blocks
+            <div className="flex items-center gap-1.5 text-[11.5px] font-medium uppercase tracking-wide text-[var(--text-secondary)]">
+              <span>Tier 3 / WAN Blocks</span>
+              <HelpPopover topic="tier_3_wan_blocks" />
             </div>
             <div className="tabular-nums mt-1.5 font-mono text-[22px] font-semibold text-[var(--accent)]">
               {isLoading ? '—' : (data?.kpis.tier3_blocks ?? 0).toLocaleString()}
@@ -453,7 +465,10 @@ export function DashboardPage() {
 
           <Card className="p-4">
             <div className="mb-3 flex items-center justify-between">
-              <h2 className="text-[13.5px] font-semibold">Pipeline &amp; Hot-Reload Sync</h2>
+              <div className="flex items-center gap-1.5">
+                <h2 className="text-[13.5px] font-semibold">Pipeline &amp; Hot-Reload Sync</h2>
+                <HelpPopover topic="pipeline_hot_reload" align="end" />
+              </div>
               <Badge tone="neutral" className="font-mono">
                 target v{data?.config_version ?? 1}
               </Badge>

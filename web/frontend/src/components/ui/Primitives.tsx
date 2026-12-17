@@ -20,6 +20,10 @@ import {
   type ReactNode,
   type SelectHTMLAttributes,
 } from 'react'
+import { HelpPopover, NavTooltip } from '@/components/ui/HelpTooltip'
+import { type HelpTopicId } from '@/lib/helpContent'
+
+export { HelpPopover, NavTooltip }
 
 export function Button({
   variant = 'secondary',
@@ -336,18 +340,23 @@ export function KeyValueTable({
 export function KeyValueRow({
   label,
   hint,
+  helpTopic,
   children,
   action,
 }: {
   label: string
   hint?: string
+  helpTopic?: HelpTopicId
   children: ReactNode
   action?: ReactNode
 }) {
   return (
     <div className="grid grid-cols-1 gap-2 px-4 py-2.5 sm:grid-cols-[240px_1fr] sm:items-center hover:bg-[var(--bg-surface-hover)]/40">
       <div>
-        <div className="text-[13px] font-medium text-[var(--text-secondary)]">{label}</div>
+        <div className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--text-secondary)]">
+          <span>{label}</span>
+          {helpTopic && <HelpPopover topic={helpTopic} />}
+        </div>
         {hint && <div className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">{hint}</div>}
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3">

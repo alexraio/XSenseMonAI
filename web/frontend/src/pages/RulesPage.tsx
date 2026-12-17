@@ -28,6 +28,7 @@ import {
   Button,
   Card,
   DataTableWrapper,
+  HelpPopover,
   Input,
   KeyValueRow,
   KeyValueTable,
@@ -362,10 +363,30 @@ export function RulesPage() {
   }
 
   const sidebarItems: SidebarItem[] = [
-    { id: 'flows', label: 'Known Flows', icon: <Filter className="h-3.5 w-3.5" /> },
-    { id: 'endpoint', label: 'Endpoint Rules', icon: <Cpu className="h-3.5 w-3.5" /> },
-    { id: 'fritzbox', label: 'FRITZ!Box Rules', icon: <Router className="h-3.5 w-3.5" /> },
-    { id: 'whitelists', label: 'Global Whitelists', icon: <Globe className="h-3.5 w-3.5" /> },
+    {
+      id: 'flows',
+      label: 'Known Flows',
+      icon: <Filter className="h-3.5 w-3.5" />,
+      tooltipTopic: 'rules_flows',
+    },
+    {
+      id: 'endpoint',
+      label: 'Endpoint Rules',
+      icon: <Cpu className="h-3.5 w-3.5" />,
+      tooltipTopic: 'rules_endpoint',
+    },
+    {
+      id: 'fritzbox',
+      label: 'FRITZ!Box Rules',
+      icon: <Router className="h-3.5 w-3.5" />,
+      tooltipTopic: 'rules_fritzbox',
+    },
+    {
+      id: 'whitelists',
+      label: 'Global Whitelists',
+      icon: <Globe className="h-3.5 w-3.5" />,
+      tooltipTopic: 'rules_whitelists',
+    },
   ]
 
   return (
@@ -378,7 +399,10 @@ export function RulesPage() {
       <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-6 pt-4 pb-2">
           <div>
-            <h1 className="text-[17px] font-semibold">Zero-Token Suppression Rules</h1>
+            <div className="flex items-center gap-1.5">
+              <h1 className="text-[17px] font-semibold">Zero-Token Suppression Rules</h1>
+              <HelpPopover topic="zero_token_rules" />
+            </div>
             <p className="text-[12.5px] text-[var(--text-secondary)]">
               Authorized flows, endpoint baselines, and FRITZ!Box exceptions persisted in SQLite
               with live hot-reload.
@@ -450,6 +474,9 @@ export function RulesPage() {
                     <Lightbulb className="h-4 w-4 text-[var(--accent)]" />
                     <span className="text-[13px] font-semibold">
                       Rule Advisor (Recommended from Recent Telemetry)
+                    </span>
+                    <span onClick={(e) => e.stopPropagation()}>
+                      <HelpPopover topic="rule_advisor" />
                     </span>
                     <Badge tone={currentTabSuggestions.length > 0 ? 'info' : 'neutral'}>
                       {currentTabSuggestions.length} candidate(s)
@@ -578,7 +605,12 @@ export function RulesPage() {
         )}
 
         {activeTab === 'flows' && (
-          <DataTableWrapper label="Known flow suppression rules">
+          <div className="space-y-2">
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-[13.5px] font-semibold">Known Flows</h2>
+              <HelpPopover topic="known_flows" />
+            </div>
+            <DataTableWrapper label="Known flow suppression rules">
             <table>
               <thead>
                 <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-alt)] text-left text-[12px] text-[var(--text-secondary)]">
@@ -682,10 +714,16 @@ export function RulesPage() {
               </tbody>
             </table>
           </DataTableWrapper>
+          </div>
         )}
 
         {activeTab === 'endpoint' && (
-          <DataTableWrapper label="Known endpoint suppression rules">
+          <div className="space-y-2">
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-[13.5px] font-semibold">Endpoint Rules</h2>
+              <HelpPopover topic="endpoint_rules" />
+            </div>
+            <DataTableWrapper label="Known endpoint suppression rules">
             <table>
               <thead>
                 <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-alt)] text-left text-[12px] text-[var(--text-secondary)]">
@@ -779,10 +817,16 @@ export function RulesPage() {
               </tbody>
             </table>
           </DataTableWrapper>
+          </div>
         )}
 
         {activeTab === 'fritzbox' && (
-          <DataTableWrapper label="Known FRITZ!Box suppression rules">
+          <div className="space-y-2">
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-[13.5px] font-semibold">FRITZ!Box Rules</h2>
+              <HelpPopover topic="fritzbox_rules" />
+            </div>
+            <DataTableWrapper label="Known FRITZ!Box suppression rules">
             <table>
               <thead>
                 <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-alt)] text-left text-[12px] text-[var(--text-secondary)]">
@@ -881,13 +925,17 @@ export function RulesPage() {
               </tbody>
             </table>
           </DataTableWrapper>
+          </div>
         )}
 
         {activeTab === 'whitelists' && (
           <Card className="p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-[15px] font-semibold">Global Whitelists &amp; Ports</h2>
+                <div className="flex items-center gap-1.5">
+                  <h2 className="text-[15px] font-semibold">Global Whitelists &amp; Ports</h2>
+                  <HelpPopover topic="global_whitelists" />
+                </div>
                 <p className="text-[12.5px] text-[var(--text-secondary)]">
                   Changes to Whitelist Outbound Ports automatically re-render Vector config and
                   trigger a hot-reload.
