@@ -12,7 +12,7 @@ tags:
   - autodiscovery
   - anonymization
   - privacy-audit
-timestamp: 2026-12-17T16:15:00Z
+timestamp: 2026-12-17T18:10:00Z
 ---
 
 # XSenseMon Web UI & Zero-Docker-Socket Hot-Reload Control Plane
@@ -64,13 +64,14 @@ The **XSenseMon** Web UI (`web/`) provides a clean, utilitarian control plane in
 
 - **Suppression Rules CRUD, Export/Import & Rule Advisor ([`rules.py`](../../web/backend/routers/rules.py), `RulesPage.tsx`, `RuleEditorModal.tsx`)**:
   - `web/Dockerfile` copies `analyzer/src/` so `KnownFlowsStore`, `KnownEndpointRulesStore`, and `KnownFritzBoxRulesStore` remain single-source-of-truth across API and analyzer, backed by SQLite `suppression_rules` (`rules_version` hot-reload) while retaining JSON file fallback for standalone CLI.
-  - Supports toggling enabled state, creating/editing (`PUT /api/rules/{kind}/{rule_id}` replacing stale selector-hashed IDs atomically)/deleting rules with catch-all wildcard rejection (`HTTP 400`), **Export JSON** (`GET /api/rules/export`) and **Import JSON** (`POST /api/rules/import` merge/replace), viewing read-only inline `WHITELIST_FLOWS` entries, and updating Global Whitelists (`PUT /api/rules/whitelists` with Vector reload for outbound ports).
+  - Supports toggling enabled state, creating/editing (`PUT /api/rules/{kind}/{rule_id}` replacing stale selector-hashed IDs atomically)/deleting rules with catch-all wildcard rejection (`HTTP 400`), **Export JSON** (`GET /api/rules/export`), and **Import JSON** (`POST /api/rules/import` merge/replace). Inline `WHITELIST_FLOWS` entries present in SQLite or imported `.env` files are migrated one-shot into editable `Known Flows` rules (`migrate_inline_whitelist_flows_to_store`), while `PUT /api/rules/whitelists` remains available as a backward-compatible API alias.
+  - Global outbound port (`Whitelisted Outbound Ports`) and external IP/CIDR (`Trusted External IPs / CIDRs`) exclusions are unified under **Settings → Detection & Lifecycle** (removing the duplicate **Rules → Global Whitelists** tab, with strict `1–65535` port / `ipaddress` CIDR validation, Vector VRL whitespace stripping, real CIDR filtering in `ZeroTokenFilterEngine`, and a conditional clear control if legacy `whitelist_internal_ips` is populated).
   - **Rule Advisor (`GET /api/rules/suggestions?hours=24|168`)**: Aggregates unsuppressed candidates across Known Flows, Endpoint Rules, and FRITZ!Box Rules from recent Loki telemetry + AI reports, surfacing broad-wildcard warnings and opening the **Review & Edit** modal (`RuleEditorModal`) so no rule is saved blindly.
 - **Review, Suppress & On-Demand Email from Reports ([`reports.py`](../../web/backend/routers/reports.py), `ReportsPage.tsx`)**:
   - `ai_reports.suggested_rules_json` (migrated idempotently in `RuntimeStore._init_schema()`) stores deterministic suggestions built by [`analyzer/src/main.py`](../../analyzer/src/main.py). Admins review and adjust fields in `RuleEditorModal` (including draft/disabled mode) before persisting via `POST /api/reports/{id}/suppress`.
   - Admins can also forward any stored report on demand via `POST /api/reports/{id}/email` (`Send via Email` modal) to default or custom comma-separated recipients with full audit logging (`report.send_email`).
 - **Network Inventory, Endpoint Enrollment & Event Explorer ([`network.py`](../../web/backend/routers/network.py), `NetworkPage.tsx`)**:
-  - Reads `analyzer_state:/app/analyzer_state:ro` (`dhcp_leases.json`) combined with bounded Loki queries, fast parallel TTL-cached Reverse DNS (`PTR`) fallback (`0.5s` deadline), MAC OUI vendor enrichment, and `pfsense_interface_context` subnet mapping for LAN device discovery.
+  - Merges SQLite-persisted DHCP leases (`runtime_state_blobs['dhcp_leases']`) with bounded Loki queries, fast parallel TTL-cached Reverse DNS (`PTR`) fallback (`0.5s` deadline), MAC OUI vendor enrichment, and `pfsense_interface_context` subnet mapping for LAN device discovery.
   - Exposes connected `pfsensemon-agent` health (`online`/`stale`/`offline`), admin-only token reveal/rotation + per-OS installer snippets, and allowlisted LogQL Event Explorer search (with clean DHCP/auth formatting and Review & Suppress rule creation).
 
 

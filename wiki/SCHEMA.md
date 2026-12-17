@@ -24,8 +24,10 @@ This directory implements a hybrid knowledge base combining:
 ```text
 wiki/
 ├── index.md                         # Root OKF catalog (okf_version: "1.0") for progressive disclosure
-├── log.md                           # Chronological append-only log of project milestones & wiki updates
+├── log.md                           # Rolling chronological log (~15 recent entries / ~25 KB)
 ├── SCHEMA.md                        # This specification file
+├── archive/                         # Rotated historical log archives (`log-YYYY-MM*.md`)
+│   └── log-2026-10-to-2026-12-15.md
 ├── concepts/                        # Architectural & security concepts
 │   ├── three-tier-hybrid-strategy.md
 │   └── zero-token-filter.md
@@ -67,8 +69,9 @@ timestamp: YYYY-MM-DDTHH:MM:SSZ
 1. Save any immutable raw evidence (e.g., benchmark outputs, incident logs, raw test traces) in `wiki/raw/` if applicable.
 2. Create or update the affected pages in `wiki/concepts/`, `wiki/components/`, or `wiki/runbooks/`, maintaining bidirectional relative Markdown links.
 3. Ensure `wiki/index.md` lists all pages with an accurate one-line summary.
-4. Append a timestamped entry to `wiki/log.md` using the format:
+4. Append a concise timestamped entry to `wiki/log.md` using the format:
    `## [YYYY-MM-DD] <operation> | <short title>`
+5. Rotate older entries to `wiki/archive/` when `wiki/log.md` exceeds ~15 entries or ~25 KB, keeping `log.md` focused on recent history.
 
 ### B. `query` (Reading & Answering Questions)
 1. Read `wiki/index.md` first to locate relevant concept/component files without loading unnecessary files into the context window.

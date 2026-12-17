@@ -9,7 +9,8 @@ Welcome to the **PfsenseMon** LLM Wiki & Open Knowledge Format (OKF) catalog. Ag
 ## Governance & Logs
 
 - [Wiki Schema & OKF Specification](SCHEMA.md) — Rules for maintaining this wiki (`ingest`, `query`, `lint`) and OKF YAML frontmatter standards.
-- [Chronological Project Log](log.md) — Append-only timeline of architectural decisions, implementation phases, bug fixes, and live verification milestones.
+- [Chronological Project Log](log.md) — Rolling timeline of recent architectural decisions, implementation phases, bug fixes, and live verification milestones.
+- [Historical Project Log Archive (2026-10 to 2026-12-15)](archive/log-2026-10-to-2026-12-15.md) — Archived chronological milestones rotated out of `log.md` to keep active context lightweight.
 - [Project Design Specification](../DESIGN.md) — Original brainstorming understanding lock, assumptions, and architectural decision log.
 
 ## Architectural & Security Concepts (`concepts/`)

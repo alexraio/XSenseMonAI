@@ -34,6 +34,7 @@ state.json
 config/known_flows.json
 config/known_endpoint_rules.json
 config/known_fritzbox_rules.json
+config/known_*.json.migrated
 *fritzbox_collector_state*.json
 *fritzbox_baseline*.json
 agent/dist/

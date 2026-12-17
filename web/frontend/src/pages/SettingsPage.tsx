@@ -1678,14 +1678,48 @@ export function SettingsPage() {
                   </KeyValueRow>
                   <KeyValueRow
                     label="Whitelisted Outbound Ports"
-                    hint="Comma-separated. Triggers Vector --watch-config reload."
+                    helpTopic="whitelisted_outbound_ports"
+                    hint="Comma-separated outbound destination ports (1-65535) dropped early by Vector. Triggers Vector reload."
                   >
                     <Input
                       value={strVal('whitelist_outbound_ports')}
                       onChange={(e) => setVal('whitelist_outbound_ports', e.target.value)}
+                      placeholder="53,80,123,443,465,587,853,993,51820,1194"
                       className="font-mono"
                     />
                   </KeyValueRow>
+                  <KeyValueRow
+                    label="Trusted External IPs / CIDRs"
+                    helpTopic="trusted_external_ips"
+                    hint="Comma-separated external IPs or CIDRs excluded across Tier 1, Tier 2, and Tier 3."
+                  >
+                    <Input
+                      value={strVal('whitelist_external_ips')}
+                      onChange={(e) => setVal('whitelist_external_ips', e.target.value)}
+                      placeholder="198.51.100.10,203.0.113.0/24"
+                      className="font-mono"
+                    />
+                  </KeyValueRow>
+                  {strVal('whitelist_internal_ips').trim() !== '' && (
+                    <KeyValueRow
+                      label="Legacy Internal IP Whitelist"
+                      hint="Legacy setting exempting allowed outbound traffic only. Prefer Known Flows rules and clear this value."
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <code className="rounded bg-[var(--bg-surface-hover)] px-2 py-1 font-mono text-[12px] text-[var(--text-primary)]">
+                          {strVal('whitelist_internal_ips')}
+                        </code>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setVal('whitelist_internal_ips', '')}
+                        >
+                          Clear
+                        </Button>
+                      </div>
+                    </KeyValueRow>
+                  )}
                   <KeyValueRow label="Endpoint Audit Correlation">
                     <Switch
                       checked={boolVal('enable_endpoint_audit', true)}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import time
@@ -36,6 +37,27 @@ def _append_unique_capped(items: list[str], value: str, cap: int = 5) -> None:
     """Append `value` to `items` if non-empty, distinct, and below `cap`."""
     if value and value not in items and len(items) < cap:
         items.append(value)
+
+
+type _IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
+
+
+def _parse_ip_entries(entries: set[str]) -> tuple[set[str], tuple[_IPNetwork, ...]]:
+    """Split whitelist entries into exact strings and parsed IPv4/IPv6 CIDR networks."""
+    exact: set[str] = set()
+    networks: list[_IPNetwork] = []
+    for raw in entries:
+        token = raw.strip()
+        if not token:
+            continue
+        if "/" in token:
+            try:
+                networks.append(ipaddress.ip_network(token, strict=False))
+                continue
+            except ValueError:
+                pass
+        exact.add(token)
+    return exact, tuple(networks)
 
 
 class DeduplicationCache:
@@ -145,12 +167,43 @@ class ZeroTokenFilterEngine:
             runtime_store=runtime_store,
         )
         self.interface_roles = parse_interface_context(config.pfsense_interface_context)
+        self._ip_entry_cache: dict[
+            frozenset[str], tuple[set[str], tuple[_IPNetwork, ...]]
+        ] = {}
+
+    def _get_parsed_ip_entries(
+        self, entries: set[str]
+    ) -> tuple[set[str], tuple[_IPNetwork, ...]]:
+        key = frozenset(entries)
+        cached = self._ip_entry_cache.get(key)
+        if cached is None:
+            cached = _parse_ip_entries(entries)
+            self._ip_entry_cache[key] = cached
+        return cached
+
+    def _ip_in_entries(self, ip_str: str, entries: set[str]) -> bool:
+        if not entries or not ip_str or ip_str == "unknown":
+            return False
+        exact, networks = self._get_parsed_ip_entries(entries)
+        if ip_str in exact:
+            return True
+        if not networks:
+            return False
+        try:
+            addr = ipaddress.ip_address(ip_str)
+        except ValueError:
+            return False
+        return any(addr in net for net in networks)
+
+    def _is_whitelisted_external_ip(self, ip_str: str) -> bool:
+        """Return True if `ip_str` matches `WHITELIST_EXTERNAL_IPS` (exact IP or CIDR)."""
+        return self._ip_in_entries(ip_str, self.config.whitelist_external_ips)
 
     def _is_whitelisted_internal_source(self, ev: NormalizedLogEvent) -> bool:
-        """Return True if `ev` matches `WHITELIST_INTERNAL_IPS` by IP, Hostname, or MAC."""
+        """Return True if `ev` matches `WHITELIST_INTERNAL_IPS` by IP, CIDR, Hostname, or MAC."""
         if not self.config.whitelist_internal_ips:
             return False
-        if ev.src_ip in self.config.whitelist_internal_ips:
+        if self._ip_in_entries(ev.src_ip, self.config.whitelist_internal_ips):
             return True
         norm_entries = {item.lower() for item in self.config.whitelist_internal_ips}
         if ev.src_host and (
@@ -259,7 +312,7 @@ class ZeroTokenFilterEngine:
                     and ev.action.lower() == "pass"
                 ):
                     continue
-                if ev.dst_ip in self.config.whitelist_external_ips:
+                if self._is_whitelisted_external_ip(ev.dst_ip):
                     continue
                 if (
                     effective_sub_type == "outbound_uncommon_port"
@@ -299,7 +352,7 @@ class ZeroTokenFilterEngine:
             # Tier 2: Allowed Inbound WAN & pfSense Authentication Logs
             # ------------------------------------------------------------------
             elif effective_tier == "tier_2_access_and_auth":
-                if ev.src_ip in self.config.whitelist_external_ips:
+                if self._is_whitelisted_external_ip(ev.src_ip):
                     continue
                 t2_key = (ev.src_ip, effective_sub_type, ev.action, ev.dst_port, ev.proto)
                 tier2_groups[t2_key] += ev.hit_count
@@ -315,7 +368,7 @@ class ZeroTokenFilterEngine:
             # Tier 3: Blocked Inbound WAN Traffic (Pre-aggregated by Vector)
             # ------------------------------------------------------------------
             elif effective_tier == "tier_3_wan_blocked":
-                if ev.src_ip in self.config.whitelist_external_ips or ev.src_ip == "unknown":
+                if ev.src_ip == "unknown" or self._is_whitelisted_external_ip(ev.src_ip):
                     continue
                 total_raw_wan_blocks += ev.hit_count
                 tier3_hits_by_ip[ev.src_ip] += ev.hit_count
