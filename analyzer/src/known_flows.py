@@ -662,12 +662,15 @@ class KnownFlowsStore:
         self,
         file_path: Path | None = None,
         inline_expressions: list[str] | set[str] | None = None,
+        runtime_store: Any | None = None,
     ) -> None:
         self.file_path = file_path
+        self.runtime_store = runtime_store
         self._file_rules: list[KnownFlowRule] = []
         self._inline_rules: list[KnownFlowRule] = []
         self._last_mtime_ns: int | None = None
         self._last_size: int | None = None
+        self._last_rules_version: int | None = None
 
         if inline_expressions:
             for expr in sorted(inline_expressions):
@@ -682,7 +685,24 @@ class KnownFlowsStore:
         self.reload_if_changed(force=True)
 
     def reload_if_changed(self, force: bool = False) -> bool:
-        """Reload rules from `self.file_path` if the file was created, modified, or deleted."""
+        """Reload rules from runtime store (if configured) or `self.file_path`."""
+        if self.runtime_store is not None:
+            try:
+                current_ver = int(self.runtime_store.get_rules_version())
+                if not force and self._last_rules_version == current_ver:
+                    return False
+                raw_items = self.runtime_store.list_suppression_rules("flow")
+                self._file_rules = [KnownFlowRule.model_validate(item) for item in raw_items]
+                self._last_rules_version = current_ver
+                return True
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Failed to load known_flows from runtime store (retaining %d rule(s)): %s",
+                    len(self._file_rules),
+                    exc,
+                )
+                return False
+
         if self.file_path is None:
             return False
 
@@ -896,11 +916,17 @@ class KnownFlowsStore:
         return target
 
     def _save_to_disk(self) -> None:
-        """Atomically persist `self._file_rules` to `self.file_path`."""
+        """Atomically persist `self._file_rules` to runtime store or `self.file_path`."""
+        payload = [rule.to_file_dict() for rule in self._file_rules]
+        if self.runtime_store is not None:
+            self._last_rules_version = int(
+                self.runtime_store.replace_suppression_rules("flow", payload)
+            )
+            return
+
         if self.file_path is None:
             return
         self.file_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = [rule.to_file_dict() for rule in self._file_rules]
         tmp_path = self.file_path.with_suffix(".tmp")
         tmp_path.write_text(
             json.dumps(payload, indent=2, ensure_ascii=False) + "\n",

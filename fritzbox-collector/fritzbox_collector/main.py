@@ -129,22 +129,42 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    runtime_api_url = os.getenv("RUNTIME_API_URL", "").strip()
     runtime_db_path = os.getenv("RUNTIME_DB_PATH", "").strip()
     runtime_store: Any | None = None
     loaded_version = 0
+    is_cli_mode = bool(args.probe or args.once or args.dry_run)
 
-    if runtime_db_path and not (args.probe or args.once or args.dry_run):
+    if runtime_api_url:
+        from runtime_store import DEFAULT_INTERNAL_TOKEN_PATH, RuntimeStoreClient
+
+        token_path = Path(
+            os.getenv("INTERNAL_API_TOKEN_PATH", str(DEFAULT_INTERNAL_TOKEN_PATH))
+        )
+        runtime_store = RuntimeStoreClient(runtime_api_url, token_path=token_path)
+    elif runtime_db_path and not is_cli_mode:
         from runtime_store import RuntimeStore
 
         runtime_store = RuntimeStore(Path(runtime_db_path))
+
+    if runtime_store is not None:
         raw_settings = runtime_store.get_raw_settings()
         loaded_version = runtime_store.get_config_version()
-        config = CollectorConfig.from_runtime_settings(raw_settings)
+        if is_cli_mode and not bool(raw_settings.get("setup_completed", False)):
+            config = CollectorConfig.from_env()
+        else:
+            config = CollectorConfig.from_runtime_settings(raw_settings)
     else:
         raw_settings = {}
         config = CollectorConfig.from_env()
 
-    _configure_logging(secrets=[config.fritzbox_password, config.ingest_token])
+    _configure_logging(
+        secrets=[
+            config.fritzbox_password,
+            config.ingest_token,
+            os.getenv("INTERNAL_API_TOKEN", ""),
+        ]
+    )
 
     client = FritzBoxTR064Client(config=config)
     if args.probe:
@@ -156,7 +176,7 @@ def main() -> int:
             logger.error("FRITZ!Box TR-064 probe failed: %s", exc)
             return 1
 
-    diff_engine = FritzBoxStateDiffEngine(config=config)
+    diff_engine = FritzBoxStateDiffEngine(config=config, runtime_store=runtime_store)
     if args.reset_state:
         diff_engine.reset_state()
         logger.info("Cleared FRITZ!Box collector state at %s", config.state_file_path)
@@ -188,22 +208,33 @@ def main() -> int:
         nonlocal config, client, diff_engine, shipper, loaded_version, raw_settings
         if runtime_store is None:
             return False, raw_settings
-        current_ver = runtime_store.get_config_version()
-        if current_ver != loaded_version:
-            raw_settings = runtime_store.get_raw_settings()
-            loaded_version = current_ver
-            config = CollectorConfig.from_runtime_settings(raw_settings)
-            _configure_logging(secrets=[config.fritzbox_password, config.ingest_token])
-            client = FritzBoxTR064Client(config=config)
-            diff_engine = FritzBoxStateDiffEngine(config=config)
-            shipper = VectorFritzBoxShipper(config=config)
-            logger.info(
-                "Hot-reloaded FRITZ!Box collector config (version=%d, source=%s, host=%s)",
-                loaded_version,
-                raw_settings.get("router_source"),
-                config.fritzbox_host,
-            )
-            return True, raw_settings
+        try:
+            current_ver = runtime_store.get_config_version()
+            if current_ver != loaded_version:
+                raw_settings = runtime_store.get_raw_settings()
+                loaded_version = current_ver
+                config = CollectorConfig.from_runtime_settings(raw_settings)
+                _configure_logging(
+                    secrets=[
+                        config.fritzbox_password,
+                        config.ingest_token,
+                        os.getenv("INTERNAL_API_TOKEN", ""),
+                    ]
+                )
+                client = FritzBoxTR064Client(config=config)
+                diff_engine = FritzBoxStateDiffEngine(
+                    config=config, runtime_store=runtime_store
+                )
+                shipper = VectorFritzBoxShipper(config=config)
+                logger.info(
+                    "Hot-reloaded FRITZ!Box collector config (version=%d, source=%s, host=%s)",
+                    loaded_version,
+                    raw_settings.get("router_source"),
+                    config.fritzbox_host,
+                )
+                return True, raw_settings
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Runtime store temporarily unavailable during config check: %s", exc)
         return False, raw_settings
 
     def _report_heartbeat(status: str, detail: str) -> None:
@@ -222,6 +253,16 @@ def main() -> int:
     while not killer.stop_requested:
         if runtime_store is not None:
             _, raw_settings = _reload_if_needed()
+            if not raw_settings:
+                try:
+                    raw_settings = runtime_store.get_raw_settings()
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Runtime store unavailable (%s); retrying shortly.", exc)
+                    for _ in range(3):
+                        if killer.stop_requested:
+                            break
+                        time.sleep(1)
+                    continue
             setup_done = bool(raw_settings.get("setup_completed", False))
             router_src = str(raw_settings.get("router_source") or "pfsense")
             if not setup_done:

@@ -155,7 +155,7 @@ def run_analysis_cycle(
     window_end = datetime.now(tz=UTC)
     window_start = window_end - timedelta(minutes=window_minutes)
     if active_mode is None:
-        state = SchedulerState(config.scheduler_state_path)
+        state = SchedulerState(config.scheduler_state_path, runtime_store=runtime_store)
         mode_res = state.resolve_active_mode(
             configured_mode=config.monitoring_mode,
             duration_hours=config.onboarding_duration_hours,
@@ -227,6 +227,7 @@ def run_analysis_window(
                 config=config,
                 dedup_cache=filter_engine.dedup,
                 identity_store=filter_engine.identity_store,
+                runtime_store=runtime_store,
             )
         )
         evaluation = fb_engine.evaluate(
@@ -261,6 +262,7 @@ def run_analysis_window(
                 config=config,
                 dedup_cache=filter_engine.dedup,
                 identity_store=filter_engine.identity_store,
+                runtime_store=runtime_store,
             )
             correlator.correlate(
                 evaluation=evaluation,
@@ -527,11 +529,11 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    runtime_api_url = os.getenv("RUNTIME_API_URL", "").strip()
     runtime_db_path = os.getenv("RUNTIME_DB_PATH", "").strip()
     runtime_store: Any | None = None
     loaded_version = 0
-
-    if runtime_db_path and not (
+    is_cli_mode = bool(
         args.once
         or args.list_flows
         or args.list_fritzbox_rules
@@ -539,7 +541,16 @@ def main() -> int:
         or args.list_endpoint_rules
         or args.add_flow
         or args.remove_flow
-    ):
+    )
+
+    if runtime_api_url:
+        from runtime_store import DEFAULT_INTERNAL_TOKEN_PATH, RuntimeStoreClient
+
+        token_path = Path(
+            os.getenv("INTERNAL_API_TOKEN_PATH", str(DEFAULT_INTERNAL_TOKEN_PATH))
+        )
+        runtime_store = RuntimeStoreClient(runtime_api_url, token_path=token_path)
+    elif runtime_db_path and not is_cli_mode:
         from runtime_store import RuntimeStore
 
         runtime_store = RuntimeStore(Path(runtime_db_path))
@@ -557,18 +568,22 @@ def main() -> int:
         )
         lk = LokiClient(base_url=cfg.loki_url)
         fe: ZeroTokenFilterEngine | FritzBoxFilterEngine = (
-            FritzBoxFilterEngine(config=cfg)
+            FritzBoxFilterEngine(config=cfg, runtime_store=runtime_store)
             if cfg.router_source == "fritzbox"
-            else ZeroTokenFilterEngine(config=cfg)
+            else ZeroTokenFilterEngine(config=cfg, runtime_store=runtime_store)
         )
-        an = AnthropicSOCAnalyst(config=cfg)
+        an = AnthropicSOCAnalyst(config=cfg, runtime_store=runtime_store)
         nt = NotificationDispatcher.from_config(cfg)
         return lk, fe, an, nt
 
+    raw_settings: dict[str, Any] = {}
     if runtime_store is not None:
         raw_settings = runtime_store.get_raw_settings()
         loaded_version = runtime_store.get_config_version()
-        config = AppConfig.from_runtime_settings(raw_settings)
+        if args.once and not bool(raw_settings.get("setup_completed", False)):
+            config = AppConfig.from_env()
+        else:
+            config = AppConfig.from_runtime_settings(raw_settings)
     else:
         config = AppConfig.from_env()
     if args.mode:
@@ -584,11 +599,16 @@ def main() -> int:
             os.getenv("FRITZBOX_PASSWORD", ""),
             os.getenv("FRITZBOX_INGEST_TOKEN", ""),
             os.getenv("ENDPOINT_INGEST_TOKEN", ""),
+            os.getenv("INTERNAL_API_TOKEN", ""),
         ]
     )
-    if args.reset_dedup and config.state_file_path.exists():
-        config.state_file_path.unlink(missing_ok=True)
-        logger.info("Cleared deduplication cache at %s", config.state_file_path)
+    if args.reset_dedup:
+        if runtime_store is not None:
+            runtime_store.set_state_blob("dedup_cache", {})
+            logger.info("Cleared deduplication cache in runtime store")
+        elif config.state_file_path.exists():
+            config.state_file_path.unlink(missing_ok=True)
+            logger.info("Cleared deduplication cache at %s", config.state_file_path)
     loki, filter_engine, analyst, notifier = _build_runtime_components(config)
 
     if args.list_flows:
@@ -604,7 +624,7 @@ def main() -> int:
         fb_engine = (
             filter_engine
             if isinstance(filter_engine, FritzBoxFilterEngine)
-            else FritzBoxFilterEngine(config=config)
+            else FritzBoxFilterEngine(config=config, runtime_store=runtime_store)
         )
         fb_rules = [r.to_file_dict() for r in fb_engine.known_rules.list_rules()]
         print(json.dumps(fb_rules, indent=2, ensure_ascii=False))
@@ -620,6 +640,7 @@ def main() -> int:
             config=config,
             dedup_cache=filter_engine.dedup,
             identity_store=filter_engine.identity_store,
+            runtime_store=runtime_store,
         )
         ep_rules = [r.to_file_dict() for r in ep_correlator.known_rules.list_rules()]
         print(json.dumps(ep_rules, indent=2, ensure_ascii=False))
@@ -658,12 +679,13 @@ def main() -> int:
             notifier=notifier,
             lookback_minutes=args.lookback_minutes,
             dry_run=args.dry_run,
+            runtime_store=runtime_store,
         )
         return 0 if success else 1
 
     killer = GracefulKiller()
     interval_sec = config.analysis_interval_minutes * 60
-    scheduler_state = SchedulerState(config.scheduler_state_path)
+    scheduler_state = SchedulerState(config.scheduler_state_path, runtime_store=runtime_store)
     logger.info(
         "PfsenseMon Analyzer daemon started (source=%s, interval=%dm, max_catchup=%dm, mode=%s, onboarding_hours=%dh, provider=%s, model=%s, effort=%s, api_base=%s, geoip=%s, loki=%s)",
         config.router_source,
@@ -690,10 +712,14 @@ def main() -> int:
         nonlocal config, loki, filter_engine, analyst, notifier, loaded_version
         if runtime_store is None:
             return False
-        current_ver = runtime_store.get_config_version()
-        if not force and current_ver == loaded_version:
+        try:
+            current_ver = runtime_store.get_config_version()
+            if not force and current_ver == loaded_version:
+                return False
+            raw = runtime_store.get_raw_settings()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Runtime store temporarily unavailable during config check: %s", exc)
             return False
-        raw = runtime_store.get_raw_settings()
         loaded_version = current_ver
         config = AppConfig.from_runtime_settings(raw)
         if args.mode:
@@ -726,7 +752,15 @@ def main() -> int:
     while not killer.stop_requested:
         if runtime_store is not None:
             _reload_if_needed()
-            raw_now = runtime_store.get_raw_settings()
+            try:
+                raw_now = runtime_store.get_raw_settings()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Runtime store temporarily unavailable (%s); retrying shortly.", exc)
+                for _ in range(3):
+                    if killer.stop_requested:
+                        break
+                    time.sleep(1)
+                continue
             if not bool(raw_now.get("setup_completed", False)):
                 _report_heartbeat("waiting_setup", "Waiting for initial setup wizard completion")
                 for _ in range(3):
@@ -777,10 +811,15 @@ def main() -> int:
                 last_poll_at = time.time()
                 if _reload_if_needed():
                     break
-                raw_check = runtime_store.get_raw_settings()
-                if not bool(raw_check.get("setup_completed", False)):
-                    break
-                trigger = runtime_store.claim_pending_trigger()
+                try:
+                    raw_check = runtime_store.get_raw_settings()
+                    if not bool(raw_check.get("setup_completed", False)):
+                        break
+                    trigger = runtime_store.claim_pending_trigger()
+                except Exception as poll_exc:  # noqa: BLE001
+                    logger.debug("Runtime store poll skipped: %s", poll_exc)
+                    time.sleep(1)
+                    continue
                 if trigger is not None:
                     logger.info("Processing manual Web UI analysis trigger '%s'", trigger["id"])
                     try:

@@ -16,7 +16,7 @@ from src.email_notifier import (
     send_smtp_message,
 )
 
-from ..deps import AdminUserDep, CurrentUserDep, StoreDep, get_config_dir, get_loki_url
+from ..deps import AdminUserDep, CurrentUserDep, StoreDep, get_loki_url
 from ..loki_reader import backfill_reports_from_loki
 from .rules import apply_suppression_rule, get_active_rule_ids
 
@@ -65,7 +65,7 @@ def list_reports(
         backfill_reports_from_loki(get_loki_url(request), store, hours=168)
 
     raw_settings = store.get_raw_settings()
-    active_ids = get_active_rule_ids(get_config_dir(request), raw_settings)
+    active_ids = get_active_rule_ids(store, raw_settings)
     smtp = SMTPSettings.from_runtime_settings(raw_settings)
     reports = [
         _annotate_suppressed_suggestions(rep, active_ids)
@@ -95,7 +95,7 @@ def get_report(
     report = store.get_ai_report(report_id)
     if report is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found")
-    active_ids = get_active_rule_ids(get_config_dir(request), store.get_raw_settings())
+    active_ids = get_active_rule_ids(store, store.get_raw_settings())
     return {"report": _annotate_suppressed_suggestions(report, active_ids)}
 
 
@@ -103,14 +103,13 @@ def get_report(
 def suppress_report_finding(
     report_id: str,
     payload: SuppressReportRuleRequest,
-    request: Request,
     admin: AdminUserDep,
     store: StoreDep,
 ) -> dict[str, Any]:
     report = store.get_ai_report(report_id)
     if report is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found")
-    saved = apply_suppression_rule(get_config_dir(request), payload.rule_type, payload.rule)
+    saved = apply_suppression_rule(store, payload.rule_type, payload.rule)
     store.record_audit_event(
         actor=admin["username"],
         action="report.suppress_rule",

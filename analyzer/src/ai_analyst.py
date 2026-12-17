@@ -151,8 +151,9 @@ SECURITY_REPORT_JSON_SCHEMA: dict[str, Any] = {
 class AnthropicSOCAnalyst:
     """Multi-provider SOC analyst supporting Anthropic/MiniMax, Ollama, OpenAI, and OpenRouter."""
 
-    def __init__(self, config: AppConfig) -> None:
+    def __init__(self, config: AppConfig, runtime_store: Any | None = None) -> None:
         self.config = config
+        self.runtime_store = runtime_store
         self.last_privacy_audit: dict[str, Any] | None = None
         self.client = (
             Anthropic(
@@ -206,6 +207,7 @@ class AnthropicSOCAnalyst:
                     "email_to": self.config.email_to,
                     "smtp_username": self.config.smtp_username,
                 },
+                runtime_store=self.runtime_store,
                 config_dir=config_dir,
                 dhcp_leases_path=self.config.dhcp_leases_path,
             )

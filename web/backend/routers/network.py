@@ -39,6 +39,7 @@ def list_devices(
         hours=hours,
         enable_ptr_fallback=bool(raw.get("enable_ptr_fallback", True)),
         interface_context=str(raw.get("pfsense_interface_context") or ""),
+        store=store,
     )
 
 
@@ -129,6 +130,7 @@ def rotate_enrollment_token(
 def explore_events(
     request: Request,
     _user: CurrentUserDep,
+    store: StoreDep,
     source: str = Query(default="all"),
     tier: str = Query(default=""),
     search: str = Query(default=""),
@@ -143,4 +145,5 @@ def explore_events(
         minutes=minutes,
         limit=limit,
         analyzer_state_dir=get_analyzer_state_dir(request),
+        store=store,
     )

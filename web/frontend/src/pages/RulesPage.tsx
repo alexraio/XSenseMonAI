@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ChevronRight,
   Cpu,
+  Download,
   Filter,
   Globe,
   Lightbulb,
@@ -12,6 +13,7 @@ import {
   Router,
   Search,
   Trash2,
+  Upload,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
@@ -96,6 +98,12 @@ export function RulesPage() {
     id: string
     label: string
   } | null>(null)
+
+  const [importModalOpen, setImportModalOpen] = useState(false)
+  const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge')
+  const [importRuleType, setImportRuleType] = useState<'auto' | RuleKind>('auto')
+  const [importText, setImportText] = useState('')
+  const [importError, setImportError] = useState('')
 
   const [wlForm, setWlForm] = useState<GlobalWhitelists>({
     whitelist_internal_ips: '',
@@ -206,6 +214,92 @@ export function RulesPage() {
     onError: (err) => pushToast(err instanceof Error ? err.message : 'Save failed', 'error'),
   })
 
+  const importRulesMut = useMutation({
+    mutationFn: async () => {
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(importText)
+      } catch {
+        throw new Error('Invalid JSON syntax. Paste a valid XSenseMon rules export or JSON array.')
+      }
+
+      let payload: {
+        mode: 'merge' | 'replace'
+        rule_type?: RuleKind
+        flows?: Array<Record<string, unknown>>
+        endpoint_rules?: Array<Record<string, unknown>>
+        fritzbox_rules?: Array<Record<string, unknown>>
+        rules?: Array<Record<string, unknown>>
+      } = { mode: importMode }
+
+      if (Array.isArray(parsed)) {
+        if (importRuleType === 'auto') {
+          throw new Error(
+            'When importing a bare JSON array, select a Target Rule Type (Flow, Endpoint, or FRITZ!Box).',
+          )
+        }
+        payload.rule_type = importRuleType
+        payload.rules = parsed as Array<Record<string, unknown>>
+      } else if (parsed && typeof parsed === 'object') {
+        const obj = parsed as Record<string, unknown>
+        if (Array.isArray(obj.flows)) {
+          payload.flows = obj.flows as Array<Record<string, unknown>>
+        }
+        if (Array.isArray(obj.endpoint_rules)) {
+          payload.endpoint_rules = obj.endpoint_rules as Array<Record<string, unknown>>
+        }
+        if (Array.isArray(obj.fritzbox_rules)) {
+          payload.fritzbox_rules = obj.fritzbox_rules as Array<Record<string, unknown>>
+        }
+        if (Array.isArray(obj.rules)) {
+          const inferredType =
+            importRuleType !== 'auto'
+              ? importRuleType
+              : obj.rule_type === 'flow' ||
+                  obj.rule_type === 'endpoint' ||
+                  obj.rule_type === 'fritzbox'
+                ? obj.rule_type
+                : undefined
+          if (!inferredType) {
+            throw new Error(
+              'Select a Target Rule Type (Flow, Endpoint, or FRITZ!Box) for generic {"rules": [...]} files.',
+            )
+          }
+          payload.rule_type = inferredType
+          payload.rules = obj.rules as Array<Record<string, unknown>>
+        }
+      } else {
+        throw new Error('JSON root must be an object or an array of rule objects.')
+      }
+
+      if (
+        !payload.flows &&
+        !payload.endpoint_rules &&
+        !payload.fritzbox_rules &&
+        !payload.rules
+      ) {
+        throw new Error(
+          'No recognizable rule arrays found (expected flows, endpoint_rules, fritzbox_rules, or rules).',
+        )
+      }
+
+      return api.importRulesJson(payload)
+    },
+    onSuccess: (res) => {
+      invalidateRules()
+      setImportModalOpen(false)
+      setImportText('')
+      setImportError('')
+      pushToast(
+        `Imported rules (${res.mode}): ${res.imported.flows} flows, ${res.imported.endpoint_rules} endpoint, ${res.imported.fritzbox_rules} fritzbox.`,
+        'ok',
+      )
+    },
+    onError: (err) => {
+      setImportError(err instanceof Error ? err.message : 'Import failed')
+    },
+  })
+
   const needle = searchQuery.trim().toLowerCase()
 
   const filteredFlows = useMemo(() => {
@@ -286,16 +380,44 @@ export function RulesPage() {
           <div>
             <h1 className="text-[17px] font-semibold">Zero-Token Suppression Rules</h1>
             <p className="text-[12.5px] text-[var(--text-secondary)]">
-              Authorized flows, endpoint baselines, and FRITZ!Box exceptions persisted in{' '}
-              <span className="font-mono">./config</span> with live hot-reload.
+              Authorized flows, endpoint baselines, and FRITZ!Box exceptions persisted in SQLite
+              with live hot-reload.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {data && (
               <Badge tone="neutral">
                 {data.counts.flows} flows &middot; {data.counts.endpoint_rules} endpoint &middot;{' '}
                 {data.counts.fritzbox_rules} fritzbox
               </Badge>
+            )}
+            <a
+              href={api.getRulesExportUrl(
+                activeTab === 'flows'
+                  ? 'flow'
+                  : activeTab === 'endpoint'
+                    ? 'endpoint'
+                    : activeTab === 'fritzbox'
+                      ? 'fritzbox'
+                      : 'all',
+              )}
+              className="inline-flex h-7 items-center gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[12px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export JSON
+            </a>
+            {isAdmin && (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => {
+                  setImportError('')
+                  setImportModalOpen(true)
+                }}
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Import JSON
+              </Button>
             )}
             {!isAdmin && <Badge tone="warn">Read-Only Role</Badge>}
           </div>
@@ -878,6 +1000,107 @@ export function RulesPage() {
           >
             {deleteRule.isPending ? 'Deleting...' : 'Delete Rule'}
           </Button>
+        </div>
+      </ModalDialog>
+
+      <ModalDialog
+        open={importModalOpen}
+        onOpenChange={(open) => {
+          setImportModalOpen(open)
+          if (!open) setImportError('')
+        }}
+        title="Import Suppression Rules (JSON)"
+        description="Upload an exported XSenseMon rules JSON bundle or a single-category legacy known_*.json file."
+        size="lg"
+      >
+        <div className="space-y-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-[11.5px] font-medium text-[var(--text-secondary)]">
+                Import Mode
+              </label>
+              <Select
+                aria-label="Import mode"
+                value={importMode}
+                onChange={(e) => setImportMode(e.target.value as 'merge' | 'replace')}
+              >
+                <option value="merge">Merge (add / update matching IDs)</option>
+                <option value="replace">Replace included categories</option>
+              </Select>
+            </div>
+            <div>
+              <label className="mb-1 block text-[11.5px] font-medium text-[var(--text-secondary)]">
+                Target Type (for legacy arrays)
+              </label>
+              <Select
+                aria-label="Target rule type"
+                value={importRuleType}
+                onChange={(e) => setImportRuleType(e.target.value as 'auto' | RuleKind)}
+              >
+                <option value="auto">Auto-detect bundle keys</option>
+                <option value="flow">Known Flows</option>
+                <option value="endpoint">Endpoint Rules</option>
+                <option value="fritzbox">FRITZ!Box Rules</option>
+              </Select>
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[11.5px] font-medium text-[var(--text-secondary)]">
+              Choose JSON file (optional)
+            </label>
+            <input
+              type="file"
+              accept=".json,application/json"
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                if (!file) return
+                const reader = new FileReader()
+                reader.onload = () => {
+                  setImportText(String(reader.result || ''))
+                  setImportError('')
+                }
+                reader.readAsText(file)
+              }}
+              className="block w-full text-[12px] text-[var(--text-secondary)] file:mr-3 file:rounded-[3px] file:border file:border-[var(--border-default)] file:bg-[var(--bg-surface-alt)] file:px-2.5 file:py-1 file:text-[12px] file:font-medium file:text-[var(--text-primary)] hover:file:bg-[var(--bg-surface-hover)]"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[11.5px] font-medium text-[var(--text-secondary)]">
+              JSON Payload
+            </label>
+            <textarea
+              rows={8}
+              value={importText}
+              onChange={(e) => {
+                setImportText(e.target.value)
+                setImportError('')
+              }}
+              placeholder='{"flows": [...], "endpoint_rules": [...], "fritzbox_rules": [...]}'
+              className="w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+            />
+          </div>
+
+          {importError && (
+            <div className="rounded-[3px] border border-[var(--status-crit)]/40 bg-[var(--status-crit)]/10 px-3 py-2 text-[12px] text-[var(--status-crit)]">
+              {importError}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-1">
+            <Button type="button" onClick={() => setImportModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              disabled={!importText.trim() || importRulesMut.isPending}
+              onClick={() => importRulesMut.mutate()}
+            >
+              {importRulesMut.isPending ? 'Importing...' : 'Validate & Import'}
+            </Button>
+          </div>
         </div>
       </ModalDialog>
     </AppShell>

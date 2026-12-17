@@ -272,8 +272,10 @@ class DeviceIdentityStore:
         lease_ttl_hours: int = 168,
         enable_ptr_fallback: bool = True,
         ptr_timeout_seconds: float = 1.0,
+        runtime_store: Any | None = None,
     ) -> None:
         self.file_path = file_path
+        self.runtime_store = runtime_store
         self.lease_ttl_seconds = max(3600, lease_ttl_hours * 3600)
         self.enable_ptr_fallback = enable_ptr_fallback
         self.ptr_timeout_seconds = max(0.2, ptr_timeout_seconds)
@@ -282,14 +284,30 @@ class DeviceIdentityStore:
         self._load()
 
     def _load(self) -> None:
-        """Load persisted DHCP leases from disk and prune expired records."""
-        if not self.file_path or not self.file_path.exists():
+        """Load persisted DHCP leases from SQLite/API or disk and prune expired records."""
+        data: Any | None = None
+        if self.runtime_store is not None:
+            try:
+                data = self.runtime_store.get_state_blob("dhcp_leases")
+            except (OSError, RuntimeError, ValueError, TypeError) as exc:
+                logger.warning("Could not load DHCP leases from runtime store: %s", exc)
+                return
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Could not load DHCP leases from runtime store: %s", exc)
+                return
+        elif self.file_path and self.file_path.exists():
+            try:
+                raw_text = self.file_path.read_text(encoding="utf-8").strip()
+                if not raw_text:
+                    return
+                data = json.loads(raw_text)
+            except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+                logger.warning("Could not load DHCP lease store %s: %s", self.file_path, exc)
+                return
+
+        if data is None:
             return
         try:
-            raw_text = self.file_path.read_text(encoding="utf-8").strip()
-            if not raw_text:
-                return
-            data = json.loads(raw_text)
             raw_items: list[dict[str, Any]] = []
             if isinstance(data, dict):
                 if "leases" in data and isinstance(data["leases"], list):
@@ -310,8 +328,8 @@ class DeviceIdentityStore:
                 if not self._is_expired(identity.updated_at, now):
                     loaded[identity.ip] = identity
             self._leases_by_ip = loaded
-        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
-            logger.warning("Could not load DHCP lease store %s: %s", self.file_path, exc)
+        except (ValueError, TypeError) as exc:
+            logger.warning("Could not parse DHCP lease store: %s", exc)
 
     def _is_expired(self, updated_at_iso: str, now: datetime) -> bool:
         if not updated_at_iso:
@@ -325,18 +343,26 @@ class DeviceIdentityStore:
             return False
 
     def save(self) -> None:
-        """Atomically persist active leases to `self.file_path`."""
+        """Atomically persist active leases to runtime store or `self.file_path`."""
+        payload = {
+            "version": 1,
+            "updated_at": datetime.now(tz=UTC).isoformat(),
+            "leases": [
+                lease.model_dump()
+                for _, lease in sorted(self._leases_by_ip.items(), key=lambda x: x[0])
+            ],
+        }
+        if self.runtime_store is not None:
+            try:
+                self.runtime_store.set_state_blob("dhcp_leases", payload)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Could not persist DHCP leases to runtime store: %s", exc)
+            return
+
         if not self.file_path:
             return
         try:
             self.file_path.parent.mkdir(parents=True, exist_ok=True)
-            payload = {
-                "updated_at": datetime.now(tz=UTC).isoformat(),
-                "leases": [
-                    lease.model_dump()
-                    for _, lease in sorted(self._leases_by_ip.items(), key=lambda x: x[0])
-                ],
-            }
             tmp_path = self.file_path.with_suffix(".tmp")
             tmp_path.write_text(
                 json.dumps(payload, indent=2, ensure_ascii=False) + "\n",

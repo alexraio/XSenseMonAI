@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-from typing import Any
+from datetime import UTC, datetime
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
+from runtime_store import RuntimeStore
 from src.known_endpoint_rules import KnownEndpointRule, KnownEndpointRulesStore
 from src.known_flows import KnownFlowRule, KnownFlowsStore
 from src.known_fritzbox_rules import KnownFritzBoxRule, KnownFritzBoxRulesStore
@@ -43,27 +45,37 @@ class WhitelistsUpdatePayload(BaseModel):
     whitelist_flows: str | None = None
 
 
+class RulesImportPayload(BaseModel):
+    mode: Literal["merge", "replace"] = "merge"
+    rule_type: Literal["flow", "endpoint", "fritzbox"] | None = None
+    flows: list[dict[str, Any]] | None = None
+    endpoint_rules: list[dict[str, Any]] | None = None
+    fritzbox_rules: list[dict[str, Any]] | None = None
+    rules: list[dict[str, Any]] | None = None
+
+
 def _parse_inline_flows(raw_settings: dict[str, Any]) -> list[str]:
     raw_csv = str(raw_settings.get("whitelist_flows") or "")
     return [chunk.strip() for chunk in raw_csv.replace("\n", ";").split(";") if chunk.strip()]
 
 
 def _build_flows_store(
-    config_dir: Path, raw_settings: dict[str, Any] | None = None
+    store: RuntimeStore, raw_settings: dict[str, Any] | None = None
 ) -> KnownFlowsStore:
     inline = _parse_inline_flows(raw_settings) if raw_settings is not None else None
     return KnownFlowsStore(
-        file_path=config_dir / "known_flows.json",
+        file_path=None,
         inline_expressions=inline,
+        runtime_store=store,
     )
 
 
-def _build_endpoint_store(config_dir: Path) -> KnownEndpointRulesStore:
-    return KnownEndpointRulesStore(file_path=config_dir / "known_endpoint_rules.json")
+def _build_endpoint_store(store: RuntimeStore) -> KnownEndpointRulesStore:
+    return KnownEndpointRulesStore(file_path=None, runtime_store=store)
 
 
-def _build_fritzbox_store(config_dir: Path) -> KnownFritzBoxRulesStore:
-    return KnownFritzBoxRulesStore(file_path=config_dir / "known_fritzbox_rules.json")
+def _build_fritzbox_store(store: RuntimeStore) -> KnownFritzBoxRulesStore:
+    return KnownFritzBoxRulesStore(file_path=None, runtime_store=store)
 
 
 def _validate_flow_rule_not_catchall(rule: KnownFlowRule) -> None:
@@ -170,17 +182,19 @@ def _serialize_fritzbox_rule(rule: KnownFritzBoxRule) -> dict[str, Any]:
     return data
 
 
-def get_active_rule_ids(config_dir: Path, raw_settings: dict[str, Any] | None = None) -> set[str]:
+def get_active_rule_ids(
+    store: RuntimeStore, raw_settings: dict[str, Any] | None = None
+) -> set[str]:
     """Return rule IDs of all enabled suppression rules across flows, endpoint, and FRITZ!Box."""
     active: set[str] = set()
-    flows_store = _build_flows_store(config_dir, raw_settings)
+    flows_store = _build_flows_store(store, raw_settings)
     for r in flows_store.list_rules(include_disabled=False):
         active.add(r.id)
-    ep_store = _build_endpoint_store(config_dir)
+    ep_store = _build_endpoint_store(store)
     for r in ep_store.list_rules():
         if r.enabled:
             active.add(r.id)
-    fb_store = _build_fritzbox_store(config_dir)
+    fb_store = _build_fritzbox_store(store)
     for r in fb_store.list_rules():
         if r.enabled:
             active.add(r.id)
@@ -188,9 +202,9 @@ def get_active_rule_ids(config_dir: Path, raw_settings: dict[str, Any] | None = 
 
 
 def apply_suppression_rule(
-    config_dir: Path, rule_type: str, rule_data: dict[str, Any]
+    store: RuntimeStore, rule_type: str, rule_data: dict[str, Any]
 ) -> dict[str, Any]:
-    """Validate and persist a flow, endpoint, or FRITZ!Box suppression rule to config JSON."""
+    """Validate and persist a flow, endpoint, or FRITZ!Box suppression rule to SQLite."""
     kind = rule_type.strip().lower()
     if kind == "flow":
         try:
@@ -200,11 +214,11 @@ def apply_suppression_rule(
                 status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid flow rule: {exc}"
             ) from exc
         _validate_flow_rule_not_catchall(rule)
-        store = _build_flows_store(config_dir)
+        flows_store = _build_flows_store(store)
         try:
-            saved = store.add_rule(rule)
+            saved = flows_store.add_rule(rule)
         except OSError as exc:
-            raise _handle_store_io_error(exc, "known_flows.json") from exc
+            raise _handle_store_io_error(exc, "known_flows") from exc
         return _serialize_flow_rule(saved, source="file", editable=True)
 
     if kind == "endpoint":
@@ -215,11 +229,11 @@ def apply_suppression_rule(
                 status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid endpoint rule: {exc}"
             ) from exc
         _validate_endpoint_rule_not_catchall(rule_ep)
-        ep_store = _build_endpoint_store(config_dir)
+        ep_store = _build_endpoint_store(store)
         try:
             saved_ep = ep_store.add_rule(rule_ep)
         except OSError as exc:
-            raise _handle_store_io_error(exc, "known_endpoint_rules.json") from exc
+            raise _handle_store_io_error(exc, "known_endpoint_rules") from exc
         return _serialize_endpoint_rule(saved_ep)
 
     if kind == "fritzbox":
@@ -230,11 +244,11 @@ def apply_suppression_rule(
                 status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid FRITZ!Box rule: {exc}"
             ) from exc
         _validate_fritzbox_rule_not_catchall(rule_fb)
-        fb_store = _build_fritzbox_store(config_dir)
+        fb_store = _build_fritzbox_store(store)
         try:
             saved_fb = fb_store.add_rule(rule_fb)
         except OSError as exc:
-            raise _handle_store_io_error(exc, "known_fritzbox_rules.json") from exc
+            raise _handle_store_io_error(exc, "known_fritzbox_rules") from exc
         return _serialize_fritzbox_rule(saved_fb)
 
     raise HTTPException(
@@ -244,13 +258,13 @@ def apply_suppression_rule(
 
 
 def _replace_rule_in_store(
-    config_dir: Path,
+    store: RuntimeStore,
     raw_settings: dict[str, Any],
     rule_type: str,
     old_rule_id: str,
     rule_data: dict[str, Any],
 ) -> dict[str, Any]:
-    """Validate and atomically replace an existing file-backed rule (recomputing canonical ID)."""
+    """Validate and atomically replace an existing persisted rule (recomputing canonical ID)."""
     clean_payload = dict(rule_data)
     clean_payload.pop("id", None)
     clean_payload.pop("source", None)
@@ -265,7 +279,7 @@ def _replace_rule_in_store(
                 status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid flow rule: {exc}"
             ) from exc
         _validate_flow_rule_not_catchall(new_rule)
-        flows_store = _build_flows_store(config_dir, raw_settings)
+        flows_store = _build_flows_store(store, raw_settings)
         existing_file = next((r for r in flows_store._file_rules if r.id == old_rule_id), None)  # noqa: SLF001
         if existing_file is None:
             inline_hit = next((r for r in flows_store._inline_rules if r.id == old_rule_id), None)  # noqa: SLF001
@@ -282,7 +296,7 @@ def _replace_rule_in_store(
                 flows_store.remove_rule(old_rule_id)
             saved = flows_store.add_rule(new_rule)
         except OSError as exc:
-            raise _handle_store_io_error(exc, "known_flows.json") from exc
+            raise _handle_store_io_error(exc, "known_flows") from exc
         return _serialize_flow_rule(saved, source="file", editable=True)
 
     if kind == "endpoint":
@@ -293,7 +307,7 @@ def _replace_rule_in_store(
                 status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid endpoint rule: {exc}"
             ) from exc
         _validate_endpoint_rule_not_catchall(new_ep)
-        ep_store = _build_endpoint_store(config_dir)
+        ep_store = _build_endpoint_store(store)
         existing_ep = next((r for r in ep_store.list_rules() if r.id == old_rule_id), None)
         if existing_ep is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Endpoint rule not found")
@@ -304,7 +318,7 @@ def _replace_rule_in_store(
                 ep_store.remove_rule(old_rule_id)
             saved_ep = ep_store.add_rule(new_ep)
         except OSError as exc:
-            raise _handle_store_io_error(exc, "known_endpoint_rules.json") from exc
+            raise _handle_store_io_error(exc, "known_endpoint_rules") from exc
         return _serialize_endpoint_rule(saved_ep)
 
     if kind == "fritzbox":
@@ -315,7 +329,7 @@ def _replace_rule_in_store(
                 status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid FRITZ!Box rule: {exc}"
             ) from exc
         _validate_fritzbox_rule_not_catchall(new_fb)
-        fb_store = _build_fritzbox_store(config_dir)
+        fb_store = _build_fritzbox_store(store)
         existing_fb = next((r for r in fb_store.list_rules() if r.id == old_rule_id), None)
         if existing_fb is None:
             raise HTTPException(
@@ -328,7 +342,7 @@ def _replace_rule_in_store(
                 fb_store.remove_rule(old_rule_id)
             saved_fb = fb_store.add_rule(new_fb)
         except OSError as exc:
-            raise _handle_store_io_error(exc, "known_fritzbox_rules.json") from exc
+            raise _handle_store_io_error(exc, "known_fritzbox_rules") from exc
         return _serialize_fritzbox_rule(saved_fb)
 
     raise HTTPException(
@@ -339,14 +353,12 @@ def _replace_rule_in_store(
 
 @router.get("")
 def list_all_rules(
-    request: Request,
     _user: CurrentUserDep,
     store: StoreDep,
 ) -> dict[str, Any]:
-    config_dir = get_config_dir(request)
     raw = store.get_raw_settings()
 
-    flows_store = _build_flows_store(config_dir, raw)
+    flows_store = _build_flows_store(store, raw)
     file_flow_ids = {r.id for r in flows_store._file_rules}  # noqa: SLF001
     flows = []
     for r in flows_store.list_rules(include_disabled=True):
@@ -359,8 +371,8 @@ def list_all_rules(
             )
         )
 
-    ep_rules = [_serialize_endpoint_rule(r) for r in _build_endpoint_store(config_dir).list_rules()]
-    fb_rules = [_serialize_fritzbox_rule(r) for r in _build_fritzbox_store(config_dir).list_rules()]
+    ep_rules = [_serialize_endpoint_rule(r) for r in _build_endpoint_store(store).list_rules()]
+    fb_rules = [_serialize_fritzbox_rule(r) for r in _build_fritzbox_store(store).list_rules()]
 
     whitelists = {key: str(raw.get(key) or "") for key in _WHITELIST_KEYS}
     return {
@@ -373,6 +385,164 @@ def list_all_rules(
             "endpoint_rules": len(ep_rules),
             "fritzbox_rules": len(fb_rules),
         },
+    }
+
+
+@router.get("/export")
+def export_rules_json(
+    _user: CurrentUserDep,
+    store: StoreDep,
+    rule_type: Literal["all", "flow", "endpoint", "fritzbox"] = Query(default="all"),
+) -> JSONResponse:
+    exported_at = datetime.now(tz=UTC).isoformat()
+    payload: dict[str, Any] = {
+        "version": 1,
+        "exported_at": exported_at,
+        "rule_type": rule_type,
+    }
+    if rule_type in {"all", "flow"}:
+        flows_store = _build_flows_store(store)
+        payload["flows"] = [r.to_file_dict() for r in flows_store._file_rules]  # noqa: SLF001
+    if rule_type in {"all", "endpoint"}:
+        payload["endpoint_rules"] = [
+            r.to_file_dict() for r in _build_endpoint_store(store).list_rules()
+        ]
+    if rule_type in {"all", "fritzbox"}:
+        payload["fritzbox_rules"] = [
+            r.to_file_dict() for r in _build_fritzbox_store(store).list_rules()
+        ]
+
+    stamp = datetime.now(tz=UTC).strftime("%Y%m%d-%H%M%S")
+    filename = f"xsensemon-rules-{rule_type}-{stamp}.json"
+    return JSONResponse(
+        content=payload,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.post("/import")
+def import_rules_json(
+    payload: RulesImportPayload,
+    admin: AdminUserDep,
+    store: StoreDep,
+) -> dict[str, Any]:
+    raw_sections: dict[str, list[dict[str, Any]]] = {}
+    if payload.flows is not None:
+        raw_sections["flow"] = payload.flows
+    if payload.endpoint_rules is not None:
+        raw_sections["endpoint"] = payload.endpoint_rules
+    if payload.fritzbox_rules is not None:
+        raw_sections["fritzbox"] = payload.fritzbox_rules
+    if payload.rules is not None:
+        target_type = payload.rule_type
+        if target_type is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Specify 'rule_type' ('flow', 'endpoint', or 'fritzbox') when importing a generic 'rules' array.",
+            )
+        if target_type in raw_sections:
+            raw_sections[target_type].extend(payload.rules)
+        else:
+            raw_sections[target_type] = list(payload.rules)
+
+    if not raw_sections:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No rule arrays found. Provide 'flows', 'endpoint_rules', 'fritzbox_rules', or 'rules' + 'rule_type'.",
+        )
+
+    validated_flows: list[KnownFlowRule] = []
+    validated_endpoints: list[KnownEndpointRule] = []
+    validated_fritzbox: list[KnownFritzBoxRule] = []
+
+    if "flow" in raw_sections:
+        for idx, item in enumerate(raw_sections["flow"]):
+            try:
+                rule = KnownFlowRule.model_validate(item)
+            except (ValidationError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Invalid flow rule at index {idx}: {exc}",
+                ) from exc
+            _validate_flow_rule_not_catchall(rule)
+            validated_flows.append(rule)
+
+    if "endpoint" in raw_sections:
+        for idx, item in enumerate(raw_sections["endpoint"]):
+            try:
+                ep_rule = KnownEndpointRule.model_validate(item)
+            except (ValidationError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Invalid endpoint rule at index {idx}: {exc}",
+                ) from exc
+            _validate_endpoint_rule_not_catchall(ep_rule)
+            validated_endpoints.append(ep_rule)
+
+    if "fritzbox" in raw_sections:
+        for idx, item in enumerate(raw_sections["fritzbox"]):
+            try:
+                fb_rule = KnownFritzBoxRule.model_validate(item)
+            except (ValidationError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Invalid FRITZ!Box rule at index {idx}: {exc}",
+                ) from exc
+            _validate_fritzbox_rule_not_catchall(fb_rule)
+            validated_fritzbox.append(fb_rule)
+
+    imported_counts = {"flows": 0, "endpoint_rules": 0, "fritzbox_rules": 0}
+    if "flow" in raw_sections:
+        if payload.mode == "replace":
+            store.replace_suppression_rules(
+                "flow", [r.to_file_dict() for r in validated_flows]
+            )
+        else:
+            flows_store = _build_flows_store(store)
+            for r in validated_flows:
+                flows_store.add_rule(r)
+        imported_counts["flows"] = len(validated_flows)
+
+    if "endpoint" in raw_sections:
+        if payload.mode == "replace":
+            store.replace_suppression_rules(
+                "endpoint", [r.to_file_dict() for r in validated_endpoints]
+            )
+        else:
+            ep_store = _build_endpoint_store(store)
+            for r in validated_endpoints:
+                ep_store.add_rule(r)
+        imported_counts["endpoint_rules"] = len(validated_endpoints)
+
+    if "fritzbox" in raw_sections:
+        if payload.mode == "replace":
+            store.replace_suppression_rules(
+                "fritzbox", [r.to_file_dict() for r in validated_fritzbox]
+            )
+        else:
+            fb_store = _build_fritzbox_store(store)
+            for r in validated_fritzbox:
+                fb_store.add_rule(r)
+        imported_counts["fritzbox_rules"] = len(validated_fritzbox)
+
+    store.record_audit_event(
+        actor=admin["username"],
+        action="rules.import_json",
+        detail=(
+            f"Imported rules (mode={payload.mode}): "
+            f"flows={imported_counts['flows']}, "
+            f"endpoint={imported_counts['endpoint_rules']}, "
+            f"fritzbox={imported_counts['fritzbox_rules']}"
+        ),
+    )
+    return {
+        "ok": True,
+        "mode": payload.mode,
+        "rules_version": store.get_rules_version(),
+        "imported": imported_counts,
     }
 
 
@@ -398,11 +568,10 @@ def get_rule_suggestions(
 @router.post("/flows", status_code=status.HTTP_201_CREATED)
 def create_flow_rule(
     payload: dict[str, Any],
-    request: Request,
     admin: AdminUserDep,
     store: StoreDep,
 ) -> dict[str, Any]:
-    saved = apply_suppression_rule(get_config_dir(request), "flow", payload)
+    saved = apply_suppression_rule(store, "flow", payload)
     store.record_audit_event(
         actor=admin["username"],
         action="rule.flow.upsert",
@@ -415,12 +584,11 @@ def create_flow_rule(
 def update_flow_rule(
     rule_id: str,
     payload: dict[str, Any],
-    request: Request,
     admin: AdminUserDep,
     store: StoreDep,
 ) -> dict[str, Any]:
     saved = _replace_rule_in_store(
-        get_config_dir(request), store.get_raw_settings(), "flow", rule_id, payload
+        store, store.get_raw_settings(), "flow", rule_id, payload
     )
     store.record_audit_event(
         actor=admin["username"],
@@ -434,15 +602,14 @@ def update_flow_rule(
 def toggle_flow_rule(
     rule_id: str,
     payload: ToggleRulePayload,
-    request: Request,
     admin: AdminUserDep,
     store: StoreDep,
 ) -> dict[str, Any]:
-    flows_store = _build_flows_store(get_config_dir(request))
+    flows_store = _build_flows_store(store)
     try:
         updated = flows_store.set_rule_enabled(rule_id, payload.enabled)
     except OSError as exc:
-        raise _handle_store_io_error(exc, "known_flows.json") from exc
+        raise _handle_store_io_error(exc, "known_flows") from exc
     if updated is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Flow rule not found")
     store.record_audit_event(
@@ -456,15 +623,14 @@ def toggle_flow_rule(
 @router.delete("/flows/{rule_id}")
 def delete_flow_rule(
     rule_id: str,
-    request: Request,
     admin: AdminUserDep,
     store: StoreDep,
 ) -> dict[str, Any]:
-    flows_store = _build_flows_store(get_config_dir(request))
+    flows_store = _build_flows_store(store)
     try:
         removed = flows_store.remove_rule(rule_id)
     except OSError as exc:
-        raise _handle_store_io_error(exc, "known_flows.json") from exc
+        raise _handle_store_io_error(exc, "known_flows") from exc
     if not removed:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Flow rule not found")
     store.record_audit_event(
@@ -478,11 +644,10 @@ def delete_flow_rule(
 @router.post("/endpoint", status_code=status.HTTP_201_CREATED)
 def create_endpoint_rule(
     payload: dict[str, Any],
-    request: Request,
     admin: AdminUserDep,
     store: StoreDep,
 ) -> dict[str, Any]:
-    saved = apply_suppression_rule(get_config_dir(request), "endpoint", payload)
+    saved = apply_suppression_rule(store, "endpoint", payload)
     store.record_audit_event(
         actor=admin["username"],
         action="rule.endpoint.upsert",
@@ -495,12 +660,11 @@ def create_endpoint_rule(
 def update_endpoint_rule(
     rule_id: str,
     payload: dict[str, Any],
-    request: Request,
     admin: AdminUserDep,
     store: StoreDep,
 ) -> dict[str, Any]:
     saved = _replace_rule_in_store(
-        get_config_dir(request), store.get_raw_settings(), "endpoint", rule_id, payload
+        store, store.get_raw_settings(), "endpoint", rule_id, payload
     )
     store.record_audit_event(
         actor=admin["username"],
@@ -514,15 +678,14 @@ def update_endpoint_rule(
 def toggle_endpoint_rule(
     rule_id: str,
     payload: ToggleRulePayload,
-    request: Request,
     admin: AdminUserDep,
     store: StoreDep,
 ) -> dict[str, Any]:
-    ep_store = _build_endpoint_store(get_config_dir(request))
+    ep_store = _build_endpoint_store(store)
     try:
         ok = ep_store.set_rule_enabled(rule_id, payload.enabled)
     except OSError as exc:
-        raise _handle_store_io_error(exc, "known_endpoint_rules.json") from exc
+        raise _handle_store_io_error(exc, "known_endpoint_rules") from exc
     if not ok:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Endpoint rule not found")
     updated = next((r for r in ep_store.list_rules() if r.id == rule_id), None)
@@ -537,15 +700,14 @@ def toggle_endpoint_rule(
 @router.delete("/endpoint/{rule_id}")
 def delete_endpoint_rule(
     rule_id: str,
-    request: Request,
     admin: AdminUserDep,
     store: StoreDep,
 ) -> dict[str, Any]:
-    ep_store = _build_endpoint_store(get_config_dir(request))
+    ep_store = _build_endpoint_store(store)
     try:
         removed = ep_store.remove_rule(rule_id)
     except OSError as exc:
-        raise _handle_store_io_error(exc, "known_endpoint_rules.json") from exc
+        raise _handle_store_io_error(exc, "known_endpoint_rules") from exc
     if not removed:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Endpoint rule not found")
     store.record_audit_event(
@@ -559,11 +721,10 @@ def delete_endpoint_rule(
 @router.post("/fritzbox", status_code=status.HTTP_201_CREATED)
 def create_fritzbox_rule(
     payload: dict[str, Any],
-    request: Request,
     admin: AdminUserDep,
     store: StoreDep,
 ) -> dict[str, Any]:
-    saved = apply_suppression_rule(get_config_dir(request), "fritzbox", payload)
+    saved = apply_suppression_rule(store, "fritzbox", payload)
     store.record_audit_event(
         actor=admin["username"],
         action="rule.fritzbox.upsert",
@@ -576,12 +737,11 @@ def create_fritzbox_rule(
 def update_fritzbox_rule(
     rule_id: str,
     payload: dict[str, Any],
-    request: Request,
     admin: AdminUserDep,
     store: StoreDep,
 ) -> dict[str, Any]:
     saved = _replace_rule_in_store(
-        get_config_dir(request), store.get_raw_settings(), "fritzbox", rule_id, payload
+        store, store.get_raw_settings(), "fritzbox", rule_id, payload
     )
     store.record_audit_event(
         actor=admin["username"],
@@ -595,15 +755,14 @@ def update_fritzbox_rule(
 def toggle_fritzbox_rule(
     rule_id: str,
     payload: ToggleRulePayload,
-    request: Request,
     admin: AdminUserDep,
     store: StoreDep,
 ) -> dict[str, Any]:
-    fb_store = _build_fritzbox_store(get_config_dir(request))
+    fb_store = _build_fritzbox_store(store)
     try:
         ok = fb_store.set_rule_enabled(rule_id, payload.enabled)
     except OSError as exc:
-        raise _handle_store_io_error(exc, "known_fritzbox_rules.json") from exc
+        raise _handle_store_io_error(exc, "known_fritzbox_rules") from exc
     if not ok:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="FRITZ!Box rule not found"
@@ -620,15 +779,14 @@ def toggle_fritzbox_rule(
 @router.delete("/fritzbox/{rule_id}")
 def delete_fritzbox_rule(
     rule_id: str,
-    request: Request,
     admin: AdminUserDep,
     store: StoreDep,
 ) -> dict[str, Any]:
-    fb_store = _build_fritzbox_store(get_config_dir(request))
+    fb_store = _build_fritzbox_store(store)
     try:
         removed = fb_store.remove_rule(rule_id)
     except OSError as exc:
-        raise _handle_store_io_error(exc, "known_fritzbox_rules.json") from exc
+        raise _handle_store_io_error(exc, "known_fritzbox_rules") from exc
     if not removed:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="FRITZ!Box rule not found"

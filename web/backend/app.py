@@ -28,6 +28,7 @@ from .tls import ensure_tls_certificate
 
 def create_app(
     *,
+    store: RuntimeStore | None = None,
     db_path: Path | None = None,
     loki_url: str | None = None,
     vector_template_path: Path | None = None,
@@ -36,6 +37,8 @@ def create_app(
     static_dir: Path | None = None,
     config_dir: Path | None = None,
     analyzer_state_dir: Path | None = None,
+    legacy_analyzer_state_dir: Path | None = None,
+    legacy_fritzbox_state_dir: Path | None = None,
 ) -> FastAPI:
     """Create and configure the XSenseMon FastAPI application."""
     resolved_db = Path(
@@ -63,11 +66,25 @@ def create_app(
     resolved_analyzer_state_dir = Path(
         analyzer_state_dir or os.getenv("ANALYZER_STATE_DIR", "/app/analyzer_state")
     )
+    env_legacy_analyzer = os.getenv("LEGACY_ANALYZER_STATE_DIR", "").strip()
+    resolved_legacy_analyzer = legacy_analyzer_state_dir or (
+        Path(env_legacy_analyzer) if env_legacy_analyzer else resolved_analyzer_state_dir
+    )
+    env_legacy_fritzbox = os.getenv("LEGACY_FRITZBOX_STATE_DIR", "").strip()
+    resolved_legacy_fritzbox = legacy_fritzbox_state_dir or (
+        Path(env_legacy_fritzbox) if env_legacy_fritzbox else None
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        store = RuntimeStore(resolved_db)
-        app.state.store = store
+        active_store = store if store is not None else RuntimeStore(resolved_db)
+        active_store.migrate_legacy_json_state(
+            config_dir=resolved_config_dir,
+            legacy_analyzer_state_dir=resolved_legacy_analyzer,
+            legacy_fritzbox_state_dir=resolved_legacy_fritzbox,
+            rename_migrated_rules=True,
+        )
+        app.state.store = active_store
         app.state.loki_url = resolved_loki
         app.state.vector_template_path = resolved_tpl
         app.state.vector_runtime_path = resolved_vec
@@ -75,7 +92,7 @@ def create_app(
         app.state.config_dir = resolved_config_dir
         app.state.analyzer_state_dir = resolved_analyzer_state_dir
 
-        raw = store.get_raw_settings()
+        raw = active_store.get_raw_settings()
         if raw.get("web_https_enabled", True):
             ensure_tls_certificate(
                 resolved_certs,
@@ -85,10 +102,10 @@ def create_app(
         if resolved_tpl is not None and resolved_vec is not None and resolved_tpl.is_file():
             render_vector_runtime_config(resolved_tpl, resolved_vec, raw)
 
-        store.upsert_service_status(
+        active_store.upsert_service_status(
             service="web",
             status="running",
-            applied_config_version=store.get_config_version(),
+            applied_config_version=active_store.get_config_version(),
             detail="Web Control Plane ready",
         )
         yield

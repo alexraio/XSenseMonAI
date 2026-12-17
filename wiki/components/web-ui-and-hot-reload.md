@@ -12,7 +12,7 @@ tags:
   - autodiscovery
   - anonymization
   - privacy-audit
-timestamp: 2026-12-16T19:50:00Z
+timestamp: 2026-12-17T14:30:00Z
 ---
 
 # XSenseMon Web UI & Zero-Docker-Socket Hot-Reload Control Plane
@@ -21,10 +21,12 @@ The **XSenseMon** Web UI (`web/`) provides a clean, utilitarian control plane in
 
 ## Architecture & Hot-Reload Flow
 
-1. **Shared Encrypted SQLite Runtime Store ([`shared/runtime_store/`](../../shared/runtime_store/db.py))**:
-   - Stored in `/app/data/xsensemon.db` (SQLite WAL mode) with deterministic non-root UID/GID `10001:10001` shared across `web`, `analyzer`, and `fritzbox-collector`.
+1. **Single-Writer Encrypted SQLite Runtime Store ([`shared/runtime_store/`](../../shared/runtime_store/db.py), [`internal_app.py`](../../web/backend/internal_app.py), [`client.py`](../../shared/runtime_store/client.py))**:
+   - `web` is the sole owner of `/app/data/xsensemon.db` (SQLite WAL) and `/app/data/.secret.key`, exposing an internal-only FastAPI app on Docker-internal port `8081` (never published to the host) authenticated fail-closed via an auto-generated Bearer token on the `internal_auth` volume (RW on `web`, RO only on `analyzer` and `fritzbox-collector`, optional `INTERNAL_API_TOKEN` env override).
+   - `xsensemon.db` consolidates settings, users/sessions, reports, chat history, privacy audits, machine runtime state blobs (`runtime_state_blobs`: `dhcp_leases`, `scheduler_state`, `dedup_cache`, `fritzbox_collector_state`), and suppression rules (`suppression_rules` + monotonic `rules_version`).
+   - On startup, `RuntimeStore.migrate_legacy_json_state()` performs an idempotent one-shot import from legacy `analyzer_state` / `fritzbox_state` volumes and renames migrated `config/known_*.json` files to `*.json.migrated`.
    - Secrets (`ANTHROPIC_API_KEY`, `LLM_API_KEY`, `TELEGRAM_BOT_TOKEN`, `SMTP_PASSWORD`, `FRITZBOX_PASSWORD`, `ENDPOINT_INGEST_TOKEN`, `FRITZBOX_INGEST_TOKEN`) are encrypted at rest using Fernet (`SecretBox` with `0600` `/app/data/.secret.key`) and masked in all API responses.
-   - Every configuration change atomically increments `config_version` and records an audit entry.
+   - Every configuration change atomically increments `config_version` and records an audit entry; `analyzer` and `fritzbox-collector` consume updates seamlessly via `RuntimeStoreClient` (with local SQLite/JSON fallback for standalone CLI and `docker-compose.fritzbox.yml`).
 
 2. **Vector Live Pipeline Reload ([`vector_renderer.py`](../../shared/runtime_store/vector_renderer.py))**:
    - `config/vector/vector.yaml` remains untouched as the canonical template.
@@ -51,9 +53,9 @@ The **XSenseMon** Web UI (`web/`) provides a clean, utilitarian control plane in
 
 ## Milestone 2 Operations (Rules, Reports Suppress, Network & Event Explorer)
 
-- **Suppression Rules CRUD & Rule Advisor ([`rules.py`](../../web/backend/routers/rules.py), `RulesPage.tsx`, `RuleEditorModal.tsx`)**:
-  - `web/Dockerfile` copies `analyzer/src/` so `KnownFlowsStore`, `KnownEndpointRulesStore`, and `KnownFritzBoxRulesStore` remain single-source-of-truth across API and analyzer (`config/known_*.json`).
-  - Supports toggling enabled state, creating/editing (`PUT /api/rules/{kind}/{rule_id}` replacing stale selector-hashed IDs atomically)/deleting rules with catch-all wildcard rejection (`HTTP 400`), viewing read-only inline `WHITELIST_FLOWS` entries, and updating Global Whitelists (`PUT /api/rules/whitelists` with Vector reload for outbound ports).
+- **Suppression Rules CRUD, Export/Import & Rule Advisor ([`rules.py`](../../web/backend/routers/rules.py), `RulesPage.tsx`, `RuleEditorModal.tsx`)**:
+  - `web/Dockerfile` copies `analyzer/src/` so `KnownFlowsStore`, `KnownEndpointRulesStore`, and `KnownFritzBoxRulesStore` remain single-source-of-truth across API and analyzer, backed by SQLite `suppression_rules` (`rules_version` hot-reload) while retaining JSON file fallback for standalone CLI.
+  - Supports toggling enabled state, creating/editing (`PUT /api/rules/{kind}/{rule_id}` replacing stale selector-hashed IDs atomically)/deleting rules with catch-all wildcard rejection (`HTTP 400`), **Export JSON** (`GET /api/rules/export`) and **Import JSON** (`POST /api/rules/import` merge/replace), viewing read-only inline `WHITELIST_FLOWS` entries, and updating Global Whitelists (`PUT /api/rules/whitelists` with Vector reload for outbound ports).
   - **Rule Advisor (`GET /api/rules/suggestions?hours=24|168`)**: Aggregates unsuppressed candidates across Known Flows, Endpoint Rules, and FRITZ!Box Rules from recent Loki telemetry + AI reports, surfacing broad-wildcard warnings and opening the **Review & Edit** modal (`RuleEditorModal`) so no rule is saved blindly.
 - **Review, Suppress & On-Demand Email from Reports ([`reports.py`](../../web/backend/routers/reports.py), `ReportsPage.tsx`)**:
   - `ai_reports.suggested_rules_json` (migrated idempotently in `RuntimeStore._init_schema()`) stores deterministic suggestions built by [`analyzer/src/main.py`](../../analyzer/src/main.py). Admins review and adjust fields in `RuleEditorModal` (including draft/disabled mode) before persisting via `POST /api/reports/{id}/suppress`.

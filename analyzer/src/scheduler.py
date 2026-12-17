@@ -72,11 +72,26 @@ class ModeResolution:
 class SchedulerState:
     """Persists the end timestamp of the last analyzed window and onboarding lifecycle state."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(
+        self,
+        path: Path | None = None,
+        *,
+        runtime_store: Any | None = None,
+    ) -> None:
         self.path = path
+        self.runtime_store = runtime_store
 
     def _load_dict(self, warn_on_error: bool = True) -> dict[str, Any] | None:
-        if not self.path.exists():
+        if self.runtime_store is not None:
+            try:
+                raw = self.runtime_store.get_state_blob("scheduler_state")
+                return raw if isinstance(raw, dict) else None
+            except Exception as exc:  # noqa: BLE001
+                if warn_on_error:
+                    logger.warning("Could not load scheduler state from runtime store: %s", exc)
+                return None
+
+        if self.path is None or not self.path.exists():
             return None
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
@@ -91,6 +106,15 @@ class SchedulerState:
             return None
 
     def _save_dict(self, data: dict[str, Any]) -> None:
+        if self.runtime_store is not None:
+            try:
+                self.runtime_store.set_state_blob("scheduler_state", data)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Could not persist scheduler state to runtime store: %s", exc)
+            return
+
+        if self.path is None:
+            return
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp_path = self.path.with_suffix(".tmp")
@@ -182,11 +206,19 @@ class SchedulerState:
         started_at = self.load_onboarding_started_at()
         if started_at is None:
             has_existing_cursor = self.load_last_window_end() is not None
-            has_existing_dedup = bool(
-                dedup_state_path
-                and dedup_state_path.exists()
-                and dedup_state_path.stat().st_size > 2
-            )
+            has_existing_dedup = False
+            if self.runtime_store is not None:
+                try:
+                    dedup_blob = self.runtime_store.get_state_blob("dedup_cache")
+                    has_existing_dedup = bool(dedup_blob)
+                except Exception:  # noqa: BLE001
+                    has_existing_dedup = False
+            if not has_existing_dedup:
+                has_existing_dedup = bool(
+                    dedup_state_path
+                    and dedup_state_path.exists()
+                    and dedup_state_path.stat().st_size > 2
+                )
             if has_existing_cursor or has_existing_dedup:
                 migrated_start = current_now - timedelta(hours=duration_hours + 1)
                 if persist:

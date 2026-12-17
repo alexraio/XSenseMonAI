@@ -396,11 +396,12 @@ class AnonymizationSession:
         self,
         raw_settings: Mapping[str, Any] | None = None,
         *,
+        runtime_store: Any | None = None,
         analyzer_state_dir: Path | None = None,
         config_dir: Path | None = None,
         dhcp_leases_path: Path | None = None,
     ) -> None:
-        """Pre-seed known devices, rules, gateways, and configured emails from local files."""
+        """Pre-seed known devices, rules, gateways, and configured emails from SQLite or local files."""
         settings = raw_settings or {}
 
         for key in ("pfsense_gateway_ips", "whitelist_internal_ips"):
@@ -435,19 +436,28 @@ class AnonymizationSession:
                 if "@" in addr:
                     self.seed_entity("EMAIL", addr)
 
-        leases_file = dhcp_leases_path or (
-            analyzer_state_dir / "dhcp_leases.json" if analyzer_state_dir else None
-        )
-        if leases_file is not None:
-            data = _load_json_safe(leases_file)
+        leases_data: Any = None
+        if runtime_store is not None and hasattr(runtime_store, "get_state_blob"):
+            try:
+                leases_data = runtime_store.get_state_blob("dhcp_leases")
+            except Exception:  # noqa: BLE001
+                leases_data = None
+        if leases_data is None:
+            leases_file = dhcp_leases_path or (
+                analyzer_state_dir / "dhcp_leases.json" if analyzer_state_dir else None
+            )
+            if leases_file is not None:
+                leases_data = _load_json_safe(leases_file)
+
+        if leases_data is not None:
             items: list[Any] = []
-            if isinstance(data, dict):
-                if isinstance(data.get("leases"), list):
-                    items = data["leases"]
+            if isinstance(leases_data, dict):
+                if isinstance(leases_data.get("leases"), list):
+                    items = leases_data["leases"]
                 else:
-                    items = list(data.values())
-            elif isinstance(data, list):
-                items = data
+                    items = list(leases_data.values())
+            elif isinstance(leases_data, list):
+                items = leases_data
             for item in items:
                 if not isinstance(item, dict):
                     continue
@@ -458,29 +468,41 @@ class AnonymizationSession:
                 if item.get("hostname"):
                     self.seed_entity("HOST", str(item["hostname"]))
 
-        if config_dir is not None:
-            for filename in (
-                "known_flows.json",
-                "known_endpoint_rules.json",
-                "known_fritzbox_rules.json",
-            ):
+        rule_sources: list[tuple[str, str]] = [
+            ("flow", "known_flows.json"),
+            ("endpoint", "known_endpoint_rules.json"),
+            ("fritzbox", "known_fritzbox_rules.json"),
+        ]
+        for rtype, filename in rule_sources:
+            rules: list[Any] = []
+            if runtime_store is not None and hasattr(runtime_store, "list_suppression_rules"):
+                try:
+                    rules = runtime_store.list_suppression_rules(rtype)
+                except Exception:  # noqa: BLE001
+                    rules = []
+            if not rules and config_dir is not None:
                 rules_data = _load_json_safe(config_dir / filename)
-                rules: list[Any] = []
-                if isinstance(rules_data, dict) and isinstance(rules_data.get("rules"), list):
+                if isinstance(rules_data, dict) and isinstance(
+                    rules_data.get("rules"), list
+                ):
                     rules = rules_data["rules"]
+                elif isinstance(rules_data, dict) and isinstance(
+                    rules_data.get("flows"), list
+                ):
+                    rules = rules_data["flows"]
                 elif isinstance(rules_data, list):
                     rules = rules_data
-                for rule in rules:
-                    if not isinstance(rule, dict):
-                        continue
-                    for hkey in ("src_host", "dst_host", "host", "hostname"):
-                        if rule.get(hkey):
-                            self.seed_entity("HOST", str(rule[hkey]))
-                    for mkey in ("src_mac", "dst_mac", "mac"):
-                        if rule.get(mkey):
-                            self.seed_entity("MAC", str(rule[mkey]))
-                    if rule.get("user"):
-                        self.seed_entity("USER", str(rule["user"]))
+            for rule in rules:
+                if not isinstance(rule, dict):
+                    continue
+                for hkey in ("src_host", "dst_host", "host", "hostname"):
+                    if rule.get(hkey):
+                        self.seed_entity("HOST", str(rule[hkey]))
+                for mkey in ("src_mac", "dst_mac", "mac"):
+                    if rule.get(mkey):
+                        self.seed_entity("MAC", str(rule[mkey]))
+                if rule.get("user"):
+                    self.seed_entity("USER", str(rule["user"]))
 
     def get_or_create_token(self, category: str, real_value: str) -> str:
         """Return the existing placeholder for `(category, real_value)` or allocate a new one."""

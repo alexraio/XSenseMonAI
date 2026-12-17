@@ -96,9 +96,15 @@ class FritzBoxSnapshotInput:
 class FritzBoxStateDiffEngine:
     """Computes baseline snapshots and delta security events from FRITZ!Box TR-064 polls."""
 
-    def __init__(self, config: CollectorConfig) -> None:
+    def __init__(
+        self,
+        config: CollectorConfig,
+        *,
+        runtime_store: Any | None = None,
+    ) -> None:
         self.config = config
         self.state_path = config.state_file_path
+        self.runtime_store = runtime_store
         self.state: dict[str, Any] = self._load_state()
 
     def _default_state(self) -> dict[str, Any]:
@@ -119,24 +125,37 @@ class FritzBoxStateDiffEngine:
         }
 
     def _load_state(self) -> dict[str, Any]:
-        if not self.state_path.exists():
-            return self._default_state()
-        try:
-            raw = self.state_path.read_text(encoding="utf-8").strip()
-            if not raw:
+        loaded: Any | None = None
+        if self.runtime_store is not None:
+            try:
+                loaded = self.runtime_store.get_state_blob("fritzbox_collector_state")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Failed to load FRITZ!Box collector state from runtime store: %s", exc)
                 return self._default_state()
-            loaded = json.loads(raw)
-            if not isinstance(loaded, dict):
+        elif self.state_path.exists():
+            try:
+                raw = self.state_path.read_text(encoding="utf-8").strip()
+                if raw:
+                    loaded = json.loads(raw)
+            except (OSError, json.JSONDecodeError, ValueError) as exc:
+                logger.warning("Failed to load FRITZ!Box collector state (%s): %s", self.state_path, exc)
                 return self._default_state()
-            merged = self._default_state()
-            merged.update(loaded)
-            return merged
-        except (OSError, json.JSONDecodeError, ValueError) as exc:
-            logger.warning("Failed to load FRITZ!Box collector state (%s): %s", self.state_path, exc)
+
+        if not isinstance(loaded, dict):
             return self._default_state()
+        merged = self._default_state()
+        merged.update(loaded)
+        return merged
 
     def save_state(self) -> None:
-        """Persist state atomically via temporary file replacement."""
+        """Persist state atomically to runtime store or via temporary file replacement."""
+        if self.runtime_store is not None:
+            try:
+                self.runtime_store.set_state_blob("fritzbox_collector_state", self.state)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Failed to persist FRITZ!Box collector state to runtime store: %s", exc)
+            return
+
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = self.state_path.with_suffix(".tmp")
         tmp_path.write_text(
@@ -146,8 +165,11 @@ class FritzBoxStateDiffEngine:
         tmp_path.replace(self.state_path)
 
     def reset_state(self) -> None:
-        """Clear persisted state on disk and in memory."""
+        """Clear persisted state in runtime store / on disk and in memory."""
         self.state = self._default_state()
+        if self.runtime_store is not None:
+            self.save_state()
+            return
         if self.state_path.exists():
             self.state_path.unlink(missing_ok=True)
 
