@@ -49,6 +49,7 @@ CONFIG_ONLY_CLEARED_TABLES = (
     "audit_log",
     "llm_privacy_audit",
     "manual_triggers",
+    "watchdog_incidents",
 )
 
 

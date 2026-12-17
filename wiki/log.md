@@ -592,3 +592,17 @@ This file is the append-only chronological log (`log.md`) defined by the [LLM Wi
      - Added 2-step Inspect → Confirm Restore workflow and post-restore Vector reload, local TLS cert check, and session invalidation.
   3. **Verification ([`tests/test_encrypted_backup.py`](../tests/test_encrypted_backup.py))**:
      - Verified cross-host portability, wrong-passphrase/tamper rejection, `config_only` clean reset, admin RBAC, bootstrap DR locking, `ruff`, full `pytest` suite, and `tsc --noEmit && vite build`.
+
+---
+
+## [2026-12-17] feat | Implemented Telemetry Silence Watchdog — "Dead Man's Switch" (`feature/telemetry-watchdog`)
+
+- Completed `/grill-me` design lock and implemented Zero-Token pipeline & telemetry health monitoring inside `web`:
+  1. **Settings, Storage & Vector Health ([`settings_schema.py`](../shared/runtime_store/settings_schema.py), [`db.py`](../shared/runtime_store/db.py), [`vector.yaml`](../config/vector/vector.yaml), [`docker-compose.yml`](../docker-compose.yml))**:
+     - Added 7 `watchdog_*` runtime settings, `watchdog_state` state blob namespace, `watchdog_incidents` SQLite table (200-row cap, cleared in `config_only` backups), and Docker-internal Vector API (`0.0.0.0:8686`, `VECTOR_INTERNAL_URL=http://web` -> `http://vector:8686`, unpublished on host).
+  2. **Watchdog Engine & Multi-Channel Alerts ([`web/backend/watchdog.py`](../web/backend/watchdog.py), [`web/backend/routers/watchdog.py`](../web/backend/routers/watchdog.py), [`notifier.py`](../analyzer/src/notifier.py), [`email_notifier.py`](../analyzer/src/email_notifier.py))**:
+     - Monitors Loki `/ready`, Vector `/health`, `analyzer`/`fritzbox-collector` heartbeats (with configurable grace), router telemetry silence (cold-start safe and cascade-suppressed when Loki is down), and opt-in per-host Endpoint Agents (`PUT /api/watchdog/agents/{host}`).
+     - State-based notifications (`firing`, cooldown-gated `reminder`, `recovered` with downtime duration) across Telegram and Email SMTP, plus admin `Check Now` and `Acknowledge`.
+  3. **Web UI & Verification ([`DashboardPage.tsx`](../web/frontend/src/pages/DashboardPage.tsx), [`SettingsPage.tsx`](../web/frontend/src/pages/SettingsPage.tsx), [`NetworkPage.tsx`](../web/frontend/src/pages/NetworkPage.tsx), [`tests/test_watchdog.py`](../tests/test_watchdog.py))**:
+     - Added Dashboard Watchdog alert banner / active status strip, Settings configuration & incident history table, and per-host Endpoint Agent Watchdog toggle.
+     - Verified `ruff`, full `pytest` suite, `tsc --noEmit && vite build`, `docker compose config -q`, and `timberio/vector:0.39.0-alpine validate`.

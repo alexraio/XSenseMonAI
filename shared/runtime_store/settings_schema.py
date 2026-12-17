@@ -241,6 +241,50 @@ SETTINGS_SPECS: tuple[SettingSpec, ...] = (
         "fritzbox",
         "FRITZBOX_WAN_RECONNECT_THRESHOLD",
     ),
+    # --- Telemetry Silence Watchdog ("Dead Man's Switch") ---
+    SettingSpec("watchdog_enabled", "bool", True, "watchdog", "WATCHDOG_ENABLED"),
+    SettingSpec(
+        "watchdog_router_silence_minutes",
+        "int",
+        30,
+        "watchdog",
+        "WATCHDOG_ROUTER_SILENCE_MINUTES",
+    ),
+    SettingSpec(
+        "watchdog_pipeline_grace_minutes",
+        "int",
+        5,
+        "watchdog",
+        "WATCHDOG_PIPELINE_GRACE_MINUTES",
+    ),
+    SettingSpec(
+        "watchdog_agent_silence_minutes",
+        "int",
+        30,
+        "watchdog",
+        "WATCHDOG_AGENT_SILENCE_MINUTES",
+    ),
+    SettingSpec(
+        "watchdog_reminder_cooldown_minutes",
+        "int",
+        360,
+        "watchdog",
+        "WATCHDOG_REMINDER_COOLDOWN_MINUTES",
+    ),
+    SettingSpec(
+        "watchdog_send_recovery",
+        "bool",
+        True,
+        "watchdog",
+        "WATCHDOG_SEND_RECOVERY",
+    ),
+    SettingSpec(
+        "watchdog_watched_agents",
+        "str",
+        "",
+        "watchdog",
+        "WATCHDOG_WATCHED_AGENTS",
+    ),
 )
 
 SPECS_BY_KEY: dict[str, SettingSpec] = {spec.key: spec for spec in SETTINGS_SPECS}
@@ -325,6 +369,14 @@ def validate_settings_updates(updates: Mapping[str, Any]) -> dict[str, Any]:
             coerced = max(5.0, float(coerced))
         if key == "privacy_audit_retention_days":
             coerced = max(1, min(int(coerced), 3650))
+        if key == "watchdog_router_silence_minutes":
+            coerced = max(5, min(int(coerced), 1440))
+        if key == "watchdog_pipeline_grace_minutes":
+            coerced = max(1, min(int(coerced), 120))
+        if key == "watchdog_agent_silence_minutes":
+            coerced = max(5, min(int(coerced), 1440))
+        if key == "watchdog_reminder_cooldown_minutes":
+            coerced = max(0, min(int(coerced), 10080))
         if key == "smtp_security":
             coerced = str(coerced).strip().lower() or "starttls"
             if coerced not in {"starttls", "ssl", "none"}:

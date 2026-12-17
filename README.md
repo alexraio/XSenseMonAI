@@ -178,6 +178,7 @@ Then open **`http://<docker-host-ip>:8080`** (or **`https://<docker-host-ip>:844
 7. **Network Devices, Endpoint Agents & Event Explorer (`/network`)**: Inspect discovered LAN hosts (`DHCP` + `Endpoint Agent` + `FRITZ!Box`), monitor connected Go endpoint agents (`online`/`stale`/`offline`), generate/rotate tokens and copy per-OS install commands (macOS, Linux, Windows, QNAP), and search recent Loki events with inline rule suppression.
 8. **Single-Writer SQLite & Automatic Hot-Reload**: `web` owns `xsensemon.db` exclusively and exposes an authenticated Docker-internal Single-Writer API (`:8081`, never published on the host) to `analyzer` and `fritzbox-collector`, propagating configuration, state, and suppression rule updates automatically without container restarts or mounting `/var/run/docker.sock`.
 9. **1-Click Encrypted Backup & Restore (`/settings`, `/bootstrap`)**: Export portable `AES-256-GCM` `.xsb` archives (Full or Config-only, re-encrypting secrets cleanly for cross-host Raspberry Pi / NAS migrations without ever exporting `.secret.key`), and inspect/restore either from **Settings → System** or directly on the first-run **Bootstrap** screen.
+10. **Telemetry Silence Watchdog ("Dead Man's Switch") (`/`, `/settings`, `/network`)**: Zero-Token background health monitor inside `web` watching Loki, Vector (`/health`), Analyzer/Collector heartbeats, router telemetry silence, and opt-in always-on Endpoint Agents, with state-based Telegram/Email alerts, recovery downtime notices, and SQLite incident history.
 
 ---
 

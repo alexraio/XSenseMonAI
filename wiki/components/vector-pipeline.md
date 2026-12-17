@@ -9,7 +9,7 @@ tags:
   - syslog
   - pfsense
   - aggregation
-timestamp: 2026-10-23T20:25:00Z
+timestamp: 2026-12-17T16:15:00Z
 ---
 
 # Vector Syslog & VRL Pipeline
@@ -39,6 +39,8 @@ The `pfsensemon-vector` container (`timberio/vector:0.39.0-alpine`) is the inges
 6. **Endpoint Audit HTTP Ingest (`endpoint_http` -> `parse_endpoint_events` -> `loki_endpoint_sink`)**:
    - Listens on `0.0.0.0:5142/TCP` (`POST /v1/events`, automatic gzip decompression) for batches from [Cross-Platform Go Endpoint Agent (`pfsensemon-agent`)](endpoint-agent.md).
    - Enforces fail-closed `Authorization: Bearer <ENDPOINT_INGEST_TOKEN>` validation (`ENDPOINT_ALLOW_UNAUTHENTICATED=false` by default) and immediately strips `.authorization` (`del(.authorization)`) before shipping to Loki (`{app="endpoint_audit"}`, 128 MB disk buffer).
+7. **Docker-Internal Vector API (`api.enabled: true` on `0.0.0.0:8686`)**:
+   - Exposes `GET /health` exclusively on the internal `xsensemon_net` Docker network (never published on the host) so the Web UI Telemetry Watchdog can verify Vector pipeline liveness deterministically.
 
 ---
 

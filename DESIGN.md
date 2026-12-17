@@ -503,3 +503,18 @@ Every endpoint event shipped to Vector `POST /v1/events` (gzipped JSON array or 
   - **Settings → System** (`admin` only): Export (Full / Config-only) and 2-step Inspect → Confirm Restore.
   - **Bootstrap Disaster Recovery** (`BootstrapPage.tsx`, `/api/bootstrap/backup/inspect` & `/restore`): enabled strictly when `has_any_user() == False` (`409 Conflict` once bootstrapped) and protected by IP rate limiting.
 
+---
+
+## 17. Telemetry Silence Watchdog — "Dead Man's Switch" (`feature/telemetry-watchdog`)
+
+### 17.1 Architecture & Anti-False-Positive Rules
+- **Web-Hosted Zero-Token Monitor (`web/backend/watchdog.py`)**: Runs every 60 seconds inside `web` (never inside `analyzer`, so `analyzer` hangs/crashes are detected) using `0` LLM tokens.
+- **Monitored Targets**:
+  1. `loki_health` (`GET /ready`) and `vector_health` (`GET http://vector:8686/health`, Docker-internal `api.enabled: true` in `config/vector/vector.yaml`, never published on host) with `watchdog_pipeline_grace_minutes` (`5` min default).
+  2. `service_analyzer` and `service_fritzbox_collector` (only when `router_source == "fritzbox"`) heartbeats in `service_status`.
+  3. `router_telemetry` (`{app="pfsense"}` or `{app="fritzbox"}`): cold-start safe (unarmed until first observed event), cascade-suppressed when Loki is unreachable, threshold `watchdog_router_silence_minutes` (`30` min default).
+  4. **Opt-In Endpoint Agents (`agent:<host>`)**: Explicit per-host toggle (`Network → Endpoint Agents` → `PUT /api/watchdog/agents/{host}`), ensuring always-on servers/NAS alert after `watchdog_agent_silence_minutes` (`30` min) while laptops that sleep never generate noise.
+- **State-Based Lifecycle & Incident Store**:
+  - Transitions: `ok -> grace -> firing -> reminder -> resolved`, persisted in `runtime_state_blobs['watchdog_state']` and `watchdog_incidents` (capped at `200` resolved rows).
+  - Delivers Zero-Token Telegram & Email alerts (`send_watchdog_alert`) on `firing`, optional `reminder` (`watchdog_reminder_cooldown_minutes=360`, muted by admin `Acknowledge`), and `recovered` with total downtime (`watchdog_send_recovery=true`).
+
