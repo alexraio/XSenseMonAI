@@ -577,3 +577,18 @@ This file is the append-only chronological log (`log.md`) defined by the [LLM Wi
   4. **Rules Export/Import JSON & Tests ([`web/backend/routers/rules.py`](../web/backend/routers/rules.py), [`RulesPage.tsx`](../web/frontend/src/pages/RulesPage.tsx), [`tests/test_single_writer_and_state.py`](../tests/test_single_writer_and_state.py))**:
      - Added `GET /api/rules/export` and `POST /api/rules/import` (merge/replace with Pydantic + catch-all validation, RBAC, audit logging) plus UI modal controls.
      - Verified `ruff`, full `pytest` suite (`142 passed`, including wiki anonymization regression), `tsc --noEmit && vite build`, and `docker compose config -q`.
+
+---
+
+## [2026-12-17] feat | Implemented 1-Click Encrypted Backup & Restore (`feature/encrypted-backup-restore`)
+
+- Completed `/grill-me` design lock and implemented portable AEAD-encrypted backup & disaster-recovery restore across `shared/runtime_store/` and `web/`:
+  1. **Encrypted Archive Engine ([`shared/runtime_store/backup.py`](../shared/runtime_store/backup.py))**:
+     - Built `.xsb` (`XSB1`) format using `hashlib.scrypt` (`N=32768`) + `AES-256-GCM` with authenticated header AAD, safe tar extraction guards, `db_sha256` & `PRAGMA integrity_check`, and >= 1 active admin enforcement.
+     - Supports **Full** (default) and **Config-only** backups; never exports `.secret.key` or active `sessions`, and re-encrypts credentials using the destination host's local `SecretBox` on restore.
+     - Atomic online `sqlite3.backup()` restore creates a local `pre_restore_backup.db` safety snapshot, bumps `config_version`/`rules_version`, and resets all tables cleanly.
+  2. **Web API & UI ([`web/backend/routers/backup.py`](../web/backend/routers/backup.py), [`EncryptedBackupModals.tsx`](../web/frontend/src/components/backup/EncryptedBackupModals.tsx), [`SettingsPage.tsx`](../web/frontend/src/pages/SettingsPage.tsx), [`BootstrapPage.tsx`](../web/frontend/src/pages/BootstrapPage.tsx))**:
+     - Added admin-only `POST /api/system/backup/encrypted/{export|inspect|restore}` plus rate-limited disaster-recovery `POST /api/bootstrap/backup/{inspect|restore}` (locked with `HTTP 409` once any user exists).
+     - Added 2-step Inspect → Confirm Restore workflow and post-restore Vector reload, local TLS cert check, and session invalidation.
+  3. **Verification ([`tests/test_encrypted_backup.py`](../tests/test_encrypted_backup.py))**:
+     - Verified cross-host portability, wrong-passphrase/tamper rejection, `config_only` clean reset, admin RBAC, bootstrap DR locking, `ruff`, full `pytest` suite, and `tsc --noEmit && vite build`.

@@ -11,6 +11,7 @@ import {
   Plus,
   Radar,
   RefreshCw,
+  RotateCcw,
   Server,
   ShieldCheck,
   Sliders,
@@ -18,6 +19,10 @@ import {
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import {
+  EncryptedBackupExportModal,
+  EncryptedBackupRestoreModal,
+} from '@/components/backup/EncryptedBackupModals'
 import { AppShell } from '@/components/layout/AppShell'
 import { PrivacyAuditPayloadModal } from '@/components/privacy/PrivacyAuditPayloadModal'
 import {
@@ -36,12 +41,14 @@ import {
   useToast,
 } from '@/components/ui/Primitives'
 import { api, ApiError, type PfSenseDiscoveredInterface } from '@/lib/api'
+import { useAuth } from '@/lib/auth'
 import { getReportLanguageOptions, isCloudLlmEndpoint, SMTP_PRESETS } from '@/lib/constants'
 
 type SectionId = 'router' | 'ai' | 'privacy' | 'notifications' | 'detection' | 'system'
 
 export function SettingsPage() {
   const navigate = useNavigate()
+  const { refresh } = useAuth()
   const { pushToast } = useToast()
   const queryClient = useQueryClient()
 
@@ -71,6 +78,8 @@ export function SettingsPage() {
   const [auditStatus, setAuditStatus] = useState('')
   const [auditModalId, setAuditModalId] = useState<string | null>(null)
   const [retentionDraft, setRetentionDraft] = useState('90')
+  const [backupExportOpen, setBackupExportOpen] = useState(false)
+  const [backupRestoreOpen, setBackupRestoreOpen] = useState(false)
 
   const { data: settingsData, isLoading } = useQuery({
     queryKey: ['settings'],
@@ -1612,19 +1621,48 @@ export function SettingsPage() {
 
             {section === 'system' && (
               <div className="space-y-4">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h1 className="text-[15px] font-semibold">System, Security &amp; TLS</h1>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     <Button size="sm" onClick={() => void refetchStatus()}>
                       <RefreshCw className="h-3.5 w-3.5" />
                       Refresh Status
                     </Button>
                     <Button size="sm" onClick={handleExportBackup}>
                       <Download className="h-3.5 w-3.5" />
-                      Export Backup JSON
+                      Export Masked JSON
                     </Button>
                   </div>
                 </div>
+
+                <Card className="p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2 text-[13.5px] font-semibold">
+                        <Lock className="h-4 w-4 text-[var(--accent)]" />
+                        <span>Encrypted Backup &amp; Restore (.xsb)</span>
+                      </div>
+                      <p className="mt-0.5 text-[12px] text-[var(--text-secondary)]">
+                        Create a portable AES-256-GCM archive of your database and re-encrypted
+                        credentials, or restore a snapshot cleanly.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => setBackupExportOpen(true)}
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Create Encrypted Backup (.xsb)
+                      </Button>
+                      <Button size="sm" onClick={() => setBackupRestoreOpen(true)}>
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        Restore from Backup...
+                      </Button>
+                    </div>
+                  </div>
+                </Card>
 
                 <KeyValueTable>
                   <KeyValueRow
@@ -1713,6 +1751,28 @@ export function SettingsPage() {
       <PrivacyAuditPayloadModal
         auditId={auditModalId}
         onClose={() => setAuditModalId(null)}
+      />
+
+      <EncryptedBackupExportModal
+        open={backupExportOpen}
+        onOpenChange={setBackupExportOpen}
+      />
+
+      <EncryptedBackupRestoreModal
+        open={backupRestoreOpen}
+        onOpenChange={setBackupRestoreOpen}
+        context="settings"
+        onRestored={(res) => {
+          void (async () => {
+            await queryClient.clear()
+            await refresh()
+            pushToast(
+              `Backup restored (${res.manifest.mode === 'full' ? 'full' : 'config-only'}). Please sign in again.`,
+              'ok',
+            )
+            navigate('/login')
+          })()
+        }}
       />
 
       <ModalDialog

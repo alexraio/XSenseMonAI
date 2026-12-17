@@ -177,6 +177,7 @@ Then open **`http://<docker-host-ip>:8080`** (or **`https://<docker-host-ip>:844
 6. **Suppression Rules & 1-Click Report Suppress (`/rules`, `/reports`)**: Visually add, toggle, edit, export/import JSON, and delete Known Flows, Endpoint Rules, FRITZ!Box Rules, and Global Whitelists (persisted in SQLite with automatic one-shot migration from legacy `config/known_*.json`)—or apply suggested suppression rules in one click directly inside AI Security Reports.
 7. **Network Devices, Endpoint Agents & Event Explorer (`/network`)**: Inspect discovered LAN hosts (`DHCP` + `Endpoint Agent` + `FRITZ!Box`), monitor connected Go endpoint agents (`online`/`stale`/`offline`), generate/rotate tokens and copy per-OS install commands (macOS, Linux, Windows, QNAP), and search recent Loki events with inline rule suppression.
 8. **Single-Writer SQLite & Automatic Hot-Reload**: `web` owns `xsensemon.db` exclusively and exposes an authenticated Docker-internal Single-Writer API (`:8081`, never published on the host) to `analyzer` and `fritzbox-collector`, propagating configuration, state, and suppression rule updates automatically without container restarts or mounting `/var/run/docker.sock`.
+9. **1-Click Encrypted Backup & Restore (`/settings`, `/bootstrap`)**: Export portable `AES-256-GCM` `.xsb` archives (Full or Config-only, re-encrypting secrets cleanly for cross-host Raspberry Pi / NAS migrations without ever exporting `.secret.key`), and inspect/restore either from **Settings → System** or directly on the first-run **Bootstrap** screen.
 
 ---
 

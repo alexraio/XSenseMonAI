@@ -1,7 +1,8 @@
-import { Eye, EyeOff, Shield } from 'lucide-react'
+import { Eye, EyeOff, RotateCcw, Shield } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Button, Card, Input, Select } from '@/components/ui/Primitives'
+import { EncryptedBackupRestoreModal } from '@/components/backup/EncryptedBackupModals'
+import { Button, Card, Input, Select, useToast } from '@/components/ui/Primitives'
 import { api, ApiError } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { useTheme, type ThemePreference } from '@/lib/theme'
@@ -19,6 +20,7 @@ const COMMON_TIMEZONES = [
 export function BootstrapPage() {
   const navigate = useNavigate()
   const { refresh } = useAuth()
+  const { pushToast } = useToast()
   const { preference, setPreference } = useTheme()
 
   const detectedTz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
@@ -30,6 +32,7 @@ export function BootstrapPage() {
   const [theme, setTheme] = useState<ThemePreference>(preference)
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [restoreOpen, setRestoreOpen] = useState(false)
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -194,7 +197,37 @@ export function BootstrapPage() {
             {submitting ? 'Creating account...' : 'Create Administrator & Continue'}
           </Button>
         </form>
+
+        <div className="mt-5 border-t border-[var(--border-subtle)] pt-4">
+          <p className="mb-2.5 text-center text-[12px] text-[var(--text-secondary)]">
+            Migrating from another host or recovering from a backup?
+          </p>
+          <Button
+            type="button"
+            className="w-full"
+            onClick={() => setRestoreOpen(true)}
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Restore from Encrypted Backup (.xsb)
+          </Button>
+        </div>
       </Card>
+
+      <EncryptedBackupRestoreModal
+        open={restoreOpen}
+        onOpenChange={setRestoreOpen}
+        context="bootstrap"
+        onRestored={(res) => {
+          void (async () => {
+            await refresh()
+            pushToast(
+              `Restored encrypted ${res.manifest.mode === 'full' ? 'full' : 'config-only'} backup. Sign in with your restored account.`,
+              'ok',
+            )
+            navigate('/login')
+          })()
+        }}
+      />
     </div>
   )
 }

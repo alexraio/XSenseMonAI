@@ -12,7 +12,7 @@ tags:
   - autodiscovery
   - anonymization
   - privacy-audit
-timestamp: 2026-12-17T14:30:00Z
+timestamp: 2026-12-17T15:55:00Z
 ---
 
 # XSenseMon Web UI & Zero-Docker-Socket Hot-Reload Control Plane
@@ -40,6 +40,11 @@ The **XSenseMon** Web UI (`web/`) provides a clean, utilitarian control plane in
 4. **Web Server & Dual HTTP/HTTPS Listeners ([`web/backend/server.py`](../../web/backend/server.py))**:
    - Serves FastAPI REST APIs and the compiled Vite + React + TypeScript + Tailwind SPA (`web/frontend/dist/`) on **HTTP `8080`** and optional **HTTPS `8443`** using a persisted self-signed X.509 certificate ([`tls.py`](../../web/backend/tls.py)).
    - Authentication uses `scrypt` password hashes, `HttpOnly` `SameSite=Lax` session cookies (with dynamic `Secure` flag on HTTPS), `admin`/`readonly` RBAC, personal Bearer API keys (`xsm_...`), Origin/Referer CSRF protection, and per-IP login rate limiting.
+
+5. **Portable Encrypted Backup & Restore ([`backup.py`](../../shared/runtime_store/backup.py), [`routers/backup.py`](../../web/backend/routers/backup.py), `EncryptedBackupModals.tsx`)**:
+   - **Settings → System** (admin-only) and **BootstrapPage** (disaster recovery when `has_any_user() == False`, locked with `409 Conflict` once bootstrapped and rate-limited) support `.xsb` archives encrypted with `scrypt` (`N=32768`) + `AES-256-GCM` (authenticated header AAD, passphrase `12..256` chars).
+   - Supports **Full Backup** (default) and **Config-only** (excluding AI reports, chat sessions/messages, audit logs, and triggers). Never exports `.secret.key` or active `sessions`; re-encrypts secrets with the destination host's local `.secret.key` upon restore.
+   - Pre-restore `inspect` validates archive integrity (`db_sha256`, `PRAGMA integrity_check`, >= 1 active admin user) without modifying the live DB; `restore` saves a local `pre_restore_backup.db` safety snapshot, applies an atomic SQLite online `backup()`, bumps `config_version`/`rules_version`, reloads Vector, refreshes local TLS certs, and clears active sessions.
 
 ## Guided Setup Wizard & Double-NAT DMZ Handling
 
