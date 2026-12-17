@@ -26,11 +26,13 @@ import {
   ModalDialog,
   Select,
   StatusDot,
+  Switch,
   TabsBar,
   useToast,
 } from '@/components/ui/Primitives'
 import {
   api,
+  ApiError,
   type DiscoveredDevice,
   type EndpointAgent,
   type ExplorerEvent,
@@ -128,6 +130,33 @@ export function NetworkPage() {
     queryFn: () => api.getAgents(168),
     enabled: activeTab === 'agents',
     refetchInterval: 30000,
+  })
+
+  const watchdogQuery = useQuery({
+    queryKey: ['watchdog-status'],
+    queryFn: api.getWatchdogStatus,
+    enabled: activeTab === 'agents',
+    refetchInterval: 30000,
+  })
+
+  const toggleWatchdogMut = useMutation({
+    mutationFn: ({ host, watched }: { host: string; watched: boolean }) =>
+      api.setWatchdogAgent(host, watched),
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['watchdog-status'] })
+      pushToast(
+        res.watched
+          ? `Watchdog enabled for '${res.host}'.`
+          : `Watchdog disabled for '${res.host}'.`,
+        'ok',
+      )
+    },
+    onError: (err) => {
+      pushToast(
+        err instanceof ApiError ? err.message : 'Failed to update agent watchdog setting',
+        'error',
+      )
+    },
   })
 
   const enrollQuery = useQuery({
@@ -501,42 +530,63 @@ export function NetworkPage() {
                     <th className="px-3 py-2 font-medium">Privacy Profile</th>
                     <th className="px-3 py-2 font-medium">Events (7d)</th>
                     <th className="px-3 py-2 font-medium">Last Seen</th>
+                    <th
+                      className="px-3 py-2 font-medium"
+                      title="Enable Silence Watchdog for always-on servers/NAS; leave off for laptops that sleep."
+                    >
+                      Watchdog
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-subtle)] text-[12.5px]">
-                  {(agentsQuery.data?.agents || []).map((ag: EndpointAgent) => (
-                    <tr key={ag.host} className="hover:bg-[var(--bg-surface-hover)]/40">
-                      <td className="px-3 py-2">
-                        <span className="inline-flex items-center gap-1.5 capitalize">
-                          <StatusDot
-                            status={
-                              ag.status === 'online'
-                                ? 'running'
-                                : ag.status === 'stale'
-                                  ? 'stale'
-                                  : 'offline'
+                  {(agentsQuery.data?.agents || []).map((ag: EndpointAgent) => {
+                    const isWatched = (watchdogQuery.data?.watched_agents || []).includes(
+                      ag.host.toLowerCase(),
+                    )
+                    return (
+                      <tr key={ag.host} className="hover:bg-[var(--bg-surface-hover)]/40">
+                        <td className="px-3 py-2">
+                          <span className="inline-flex items-center gap-1.5 capitalize">
+                            <StatusDot
+                              status={
+                                ag.status === 'online'
+                                  ? 'running'
+                                  : ag.status === 'stale'
+                                    ? 'stale'
+                                    : 'offline'
+                              }
+                            />
+                            {ag.status}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 font-medium font-mono">{ag.host}</td>
+                        <td className="px-3 py-2 uppercase text-[12px]">{ag.host_os}</td>
+                        <td className="px-3 py-2 font-mono text-[12px]">
+                          {ag.host_ips.join(', ') || '-'}
+                        </td>
+                        <td className="px-3 py-2">
+                          <Badge tone="neutral">{ag.privacy_profile}</Badge>
+                        </td>
+                        <td className="tabular-nums px-3 py-2 font-mono">{ag.event_count}</td>
+                        <td className="tabular-nums px-3 py-2 text-[12px] text-[var(--text-secondary)]">
+                          {new Date(ag.last_seen).toLocaleString()}
+                        </td>
+                        <td className="px-3 py-2">
+                          <Switch
+                            aria-label={`Watchdog for ${ag.host}`}
+                            checked={isWatched}
+                            disabled={!isAdmin || toggleWatchdogMut.isPending}
+                            onCheckedChange={(checked) =>
+                              toggleWatchdogMut.mutate({ host: ag.host, watched: checked })
                             }
                           />
-                          {ag.status}
-                        </span>
-                      </td>
-                      <td className="px-3 py-2 font-medium font-mono">{ag.host}</td>
-                      <td className="px-3 py-2 uppercase text-[12px]">{ag.host_os}</td>
-                      <td className="px-3 py-2 font-mono text-[12px]">
-                        {ag.host_ips.join(', ') || '-'}
-                      </td>
-                      <td className="px-3 py-2">
-                        <Badge tone="neutral">{ag.privacy_profile}</Badge>
-                      </td>
-                      <td className="tabular-nums px-3 py-2 font-mono">{ag.event_count}</td>
-                      <td className="tabular-nums px-3 py-2 text-[12px] text-[var(--text-secondary)]">
-                        {new Date(ag.last_seen).toLocaleString()}
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                      </tr>
+                    )
+                  })}
                   {!agentsQuery.isLoading && (agentsQuery.data?.agents || []).length === 0 && (
                     <tr>
-                      <td colSpan={7} className="px-4 py-8 text-center text-[var(--text-muted)]">
+                      <td colSpan={8} className="px-4 py-8 text-center text-[var(--text-muted)]">
                         <p className="mb-3">
                           No Endpoint Agents have sent telemetry in the last 7 days.
                         </p>

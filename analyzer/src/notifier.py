@@ -27,6 +27,20 @@ SEVERITY_EMOJI = {
 }
 
 
+def format_duration_compact(seconds: int | None) -> str:
+    """Format an integer duration in seconds into a compact human string (e.g. `18m 40s`)."""
+    if seconds is None or seconds < 0:
+        return "0s"
+    total = int(seconds)
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours > 0:
+        return f"{hours}h {minutes}m"
+    if minutes > 0:
+        return f"{minutes}m {secs}s"
+    return f"{secs}s"
+
+
 def _strip_html_tags(text: str) -> str:
     """Remove HTML tags for plain-text fallback delivery."""
     return re.sub(r"<[^>]+>", "", text)
@@ -514,6 +528,40 @@ class TelegramNotifier:
         ]
         return self._send_html_message("\n".join(lines))
 
+    def send_watchdog_alert(
+        self,
+        *,
+        event_type: str,
+        severity: str,
+        title: str,
+        detail: str,
+        target: str,
+        downtime_seconds: int | None = None,
+    ) -> bool:
+        """Send a Zero-Token Watchdog Dead Man's Switch alert or recovery notice."""
+        if not self.is_configured:
+            return False
+
+        kind = event_type.strip().lower()
+        clean_sev = (severity or "WARNING").strip().upper()
+        if kind == "recovered":
+            header = f"✅ <b>[XSenseMon Watchdog - RECOVERED]</b> {html.escape(title)}"
+        elif kind == "reminder":
+            icon = SEVERITY_EMOJI.get(clean_sev, "⚠️")
+            header = f"{icon} <b>[XSenseMon Watchdog - REMINDER | {html.escape(clean_sev)}]</b> {html.escape(title)}"
+        else:
+            icon = SEVERITY_EMOJI.get(clean_sev, "🚨")
+            header = f"{icon} <b>[XSenseMon Watchdog - {html.escape(clean_sev)}]</b> {html.escape(title)}"
+
+        lines = [header, f"<b>Target:</b> <code>{html.escape(target)}</code>"]
+        if detail:
+            lines.append(html.escape(detail))
+        if kind == "recovered" and downtime_seconds is not None:
+            lines.append(
+                f"<b>Downtime:</b> <code>{html.escape(format_duration_compact(downtime_seconds))}</code>"
+            )
+        return self._send_html_message("\n".join(lines))
+
     def _send_html_message(self, text: str) -> bool:
         url = f"https://api.telegram.org/bot{self.config.telegram_bot_token}/sendMessage"
         chunks = _split_into_chunks(text, max_len=3900)
@@ -575,6 +623,17 @@ class NotificationChannel(Protocol):
 
     def send_onboarding_graduation_notice(self, duration_hours: int) -> bool: ...
 
+    def send_watchdog_alert(
+        self,
+        *,
+        event_type: str,
+        severity: str,
+        title: str,
+        detail: str,
+        target: str,
+        downtime_seconds: int | None = None,
+    ) -> bool: ...
+
 
 class NotificationDispatcher:
     """Multi-channel dispatcher delivering alerts independently across enabled channels."""
@@ -635,6 +694,36 @@ class NotificationDispatcher:
             except Exception as exc:  # noqa: BLE001
                 logger.error(
                     "Unexpected error in graduation notification channel %s: %s",
+                    type(channel).__name__,
+                    exc,
+                )
+        return any_sent
+
+    def send_watchdog_alert(
+        self,
+        *,
+        event_type: str,
+        severity: str,
+        title: str,
+        detail: str,
+        target: str,
+        downtime_seconds: int | None = None,
+    ) -> bool:
+        any_sent = False
+        for channel in self.channels:
+            try:
+                if channel.send_watchdog_alert(
+                    event_type=event_type,
+                    severity=severity,
+                    title=title,
+                    detail=detail,
+                    target=target,
+                    downtime_seconds=downtime_seconds,
+                ):
+                    any_sent = True
+            except Exception as exc:  # noqa: BLE001
+                logger.error(
+                    "Unexpected error in watchdog notification channel %s: %s",
                     type(channel).__name__,
                     exc,
                 )

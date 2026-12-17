@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -23,8 +25,10 @@ from .routers import (
     reports,
     rules,
     settings,
+    watchdog,
 )
 from .tls import ensure_tls_certificate
+from .watchdog import DEFAULT_WATCHDOG_INTERVAL_SECONDS, TelemetryWatchdog
 
 
 def create_app(
@@ -40,6 +44,8 @@ def create_app(
     analyzer_state_dir: Path | None = None,
     legacy_analyzer_state_dir: Path | None = None,
     legacy_fritzbox_state_dir: Path | None = None,
+    vector_url: str | None = None,
+    enable_watchdog_loop: bool | None = None,
 ) -> FastAPI:
     """Create and configure the XSenseMon FastAPI application."""
     resolved_db = Path(
@@ -48,6 +54,16 @@ def create_app(
     resolved_loki = (
         loki_url or os.getenv("LOKI_INTERNAL_URL") or "http://loki:3100"
     ).rstrip("/")
+    resolved_vector_url = (
+        vector_url
+        if vector_url is not None
+        else os.getenv("VECTOR_INTERNAL_URL", "")
+    ).rstrip("/")
+    resolved_watchdog_loop = (
+        enable_watchdog_loop
+        if enable_watchdog_loop is not None
+        else os.getenv("XSENSEMON_DISABLE_WATCHDOG_LOOP", "").strip() != "1"
+    )
     resolved_tpl = vector_template_path or (
         Path(os.getenv("VECTOR_TEMPLATE_PATH"))
         if os.getenv("VECTOR_TEMPLATE_PATH")
@@ -87,11 +103,19 @@ def create_app(
         )
         app.state.store = active_store
         app.state.loki_url = resolved_loki
+        app.state.vector_url = resolved_vector_url
         app.state.vector_template_path = resolved_tpl
         app.state.vector_runtime_path = resolved_vec
         app.state.cert_dir = resolved_certs
         app.state.config_dir = resolved_config_dir
         app.state.analyzer_state_dir = resolved_analyzer_state_dir
+
+        wd = TelemetryWatchdog(
+            store=active_store,
+            loki_url=resolved_loki,
+            vector_url=resolved_vector_url,
+        )
+        app.state.watchdog = wd
 
         raw = active_store.get_raw_settings()
         if raw.get("web_https_enabled", True):
@@ -109,7 +133,40 @@ def create_app(
             applied_config_version=active_store.get_config_version(),
             detail="Web Control Plane ready",
         )
-        yield
+
+        stop_event = asyncio.Event()
+        watchdog_task: asyncio.Task[None] | None = None
+
+        async def _watchdog_loop() -> None:
+            # Delay initial probe slightly to let sibling containers finish booting
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop_event.wait(), timeout=10.0)
+            while not stop_event.is_set():
+                try:
+                    await asyncio.to_thread(wd.run_once)
+                except Exception as exc:  # noqa: BLE001
+                    import logging
+
+                    logging.getLogger("xsensemon.watchdog").warning(
+                        "Watchdog background pass error: %s", exc
+                    )
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(
+                        stop_event.wait(),
+                        timeout=float(DEFAULT_WATCHDOG_INTERVAL_SECONDS),
+                    )
+
+        if resolved_watchdog_loop:
+            watchdog_task = asyncio.create_task(_watchdog_loop())
+
+        try:
+            yield
+        finally:
+            stop_event.set()
+            if watchdog_task is not None:
+                watchdog_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await watchdog_task
 
     app = FastAPI(
         title="XSenseMon Control Plane API",
@@ -143,6 +200,7 @@ def create_app(
     app.include_router(network.router)
     app.include_router(chat.router)
     app.include_router(privacy_audit.router)
+    app.include_router(watchdog.router)
 
     assets_dir = resolved_static / "assets"
     if assets_dir.is_dir():

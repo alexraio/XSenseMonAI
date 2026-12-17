@@ -48,6 +48,7 @@ services:
         required: false
     environment:
       - LOKI_INTERNAL_URL=http://loki:3100
+      - VECTOR_INTERNAL_URL=http://vector:8686
       - RUNTIME_DB_PATH=/app/data/xsensemon.db
       - WEB_CERT_DIR=/app/data/certs
       - VECTOR_TEMPLATE_PATH=/app/config/vector/vector.yaml

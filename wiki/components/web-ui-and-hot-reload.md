@@ -12,7 +12,7 @@ tags:
   - autodiscovery
   - anonymization
   - privacy-audit
-timestamp: 2026-12-17T15:55:00Z
+timestamp: 2026-12-17T16:15:00Z
 ---
 
 # XSenseMon Web UI & Zero-Docker-Socket Hot-Reload Control Plane
@@ -45,6 +45,10 @@ The **XSenseMon** Web UI (`web/`) provides a clean, utilitarian control plane in
    - **Settings → System** (admin-only) and **BootstrapPage** (disaster recovery when `has_any_user() == False`, locked with `409 Conflict` once bootstrapped and rate-limited) support `.xsb` archives encrypted with `scrypt` (`N=32768`) + `AES-256-GCM` (authenticated header AAD, passphrase `12..256` chars).
    - Supports **Full Backup** (default) and **Config-only** (excluding AI reports, chat sessions/messages, audit logs, and triggers). Never exports `.secret.key` or active `sessions`; re-encrypts secrets with the destination host's local `.secret.key` upon restore.
    - Pre-restore `inspect` validates archive integrity (`db_sha256`, `PRAGMA integrity_check`, >= 1 active admin user) without modifying the live DB; `restore` saves a local `pre_restore_backup.db` safety snapshot, applies an atomic SQLite online `backup()`, bumps `config_version`/`rules_version`, reloads Vector, refreshes local TLS certs, and clears active sessions.
+
+6. **Telemetry Silence Watchdog ("Dead Man's Switch") ([`watchdog.py`](../../web/backend/watchdog.py), [`routers/watchdog.py`](../../web/backend/routers/watchdog.py))**:
+   - Runs every 60s inside `web` at 0 LLM tokens, monitoring Loki `/ready`, Vector internal `/health` (`VECTOR_INTERNAL_URL=http://vector:8686`), `analyzer`/`fritzbox-collector` heartbeats (with `watchdog_pipeline_grace_minutes` grace), router telemetry silence (cold-start safe and cascade-suppressed when Loki is down), and **opt-in per-host Endpoint Agents** toggled in `Network → Endpoint Agents`.
+   - Persists incidents in SQLite `watchdog_incidents` (200-row cap) and dispatches state-based `firing`, `reminder`, and `recovered` (with downtime duration) alerts across Telegram and Email SMTP. Exposed via Dashboard banner + `Check Now` / `Acknowledge` and **Settings → System** configuration & incident history table.
 
 ## Guided Setup Wizard & Double-NAT DMZ Handling
 

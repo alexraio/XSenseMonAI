@@ -1,5 +1,5 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Activity, Play, RefreshCw, ShieldAlert } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Activity, AlertTriangle, Check, Play, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
@@ -43,6 +43,39 @@ export function DashboardPage() {
     queryKey: ['dashboard-overview', hours],
     queryFn: () => api.getDashboardOverview(hours),
     refetchInterval: 15000,
+  })
+
+  const watchdogQuery = useQuery({
+    queryKey: ['watchdog-status'],
+    queryFn: api.getWatchdogStatus,
+    refetchInterval: 30000,
+  })
+
+  const watchdogCheckMut = useMutation({
+    mutationFn: () => api.runWatchdogCheck(),
+    onSuccess: (res) => {
+      queryClient.setQueryData(['watchdog-status'], res)
+      pushToast(
+        res.active_incidents.length > 0
+          ? `Watchdog check completed: ${res.active_incidents.length} active alert(s).`
+          : 'Watchdog check completed: all monitored components healthy.',
+        res.active_incidents.length > 0 ? 'error' : 'ok',
+      )
+    },
+    onError: (err) => {
+      pushToast(err instanceof ApiError ? err.message : 'Watchdog check failed', 'error')
+    },
+  })
+
+  const watchdogAckMut = useMutation({
+    mutationFn: (id: string) => api.ackWatchdogIncident(id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['watchdog-status'] })
+      pushToast('Watchdog incident acknowledged (reminders muted until recovery).', 'ok')
+    },
+    onError: (err) => {
+      pushToast(err instanceof ApiError ? err.message : 'Failed to acknowledge incident', 'error')
+    },
   })
 
   useEffect(() => {
@@ -149,6 +182,109 @@ export function DashboardPage() {
           <div className="rounded-[4px] border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-3.5 py-2 text-[12.5px]">
             Manual analysis status: <span className="font-mono">{triggerStatusText}</span>
           </div>
+        )}
+
+        {/* Telemetry Silence Watchdog Status Strip / Alert Banner */}
+        {watchdogQuery.data && watchdogQuery.data.enabled && (
+          watchdogQuery.data.active_incidents.length > 0 ? (
+            <div className="space-y-2 rounded-[4px] border border-[var(--status-crit)]/40 bg-[var(--status-crit-soft)] p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--status-crit)]">
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <span>
+                    Telemetry Silence Watchdog: {watchdogQuery.data.active_incidents.length} Active
+                    Alert(s)
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {user?.role === 'admin' && (
+                    <Button
+                      size="sm"
+                      disabled={watchdogCheckMut.isPending}
+                      onClick={() => watchdogCheckMut.mutate()}
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${watchdogCheckMut.isPending ? 'animate-spin' : ''}`}
+                      />
+                      Check Now
+                    </Button>
+                  )}
+                  <Link
+                    to="/settings"
+                    className="text-[12px] font-medium text-[var(--accent)] hover:underline"
+                  >
+                    Watchdog Settings
+                  </Link>
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                {watchdogQuery.data.active_incidents.map((inc) => (
+                  <div
+                    key={inc.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[12px]"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge tone={severityTone(inc.severity)}>{inc.severity}</Badge>
+                        <span className="font-semibold text-[var(--text-primary)]">{inc.title}</span>
+                        <span className="font-mono text-[11.5px] text-[var(--text-muted)]">
+                          ({inc.target})
+                        </span>
+                        {inc.acknowledged_at && (
+                          <Badge tone="neutral">Ack by {inc.acknowledged_by || 'admin'}</Badge>
+                        )}
+                      </div>
+                      <div className="text-[var(--text-secondary)]">
+                        {inc.detail} &middot; Opened {new Date(inc.opened_at).toLocaleString()}
+                      </div>
+                    </div>
+                    {user?.role === 'admin' && !inc.acknowledged_at && (
+                      <Button
+                        size="sm"
+                        disabled={watchdogAckMut.isPending}
+                        onClick={() => watchdogAckMut.mutate(inc.id)}
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        Acknowledge
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-[12px]">
+              <div className="flex flex-wrap items-center gap-2">
+                <ShieldCheck className="h-4 w-4 text-[var(--status-ok)]" />
+                <span className="font-medium text-[var(--text-primary)]">
+                  Dead Man&apos;s Switch Active
+                </span>
+                <span className="text-[var(--text-secondary)]">
+                  All {watchdogQuery.data.checks.length || 0} monitored check(s) healthy
+                  {watchdogQuery.data.watched_agents.length > 0
+                    ? ` (incl. ${watchdogQuery.data.watched_agents.length} watched agent${watchdogQuery.data.watched_agents.length === 1 ? '' : 's'})`
+                    : ''}
+                  {watchdogQuery.data.last_checked_at
+                    ? ` · Checked ${new Date(watchdogQuery.data.last_checked_at).toLocaleTimeString()}`
+                    : ''}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                {user?.role === 'admin' && (
+                  <Button
+                    size="sm"
+                    disabled={watchdogCheckMut.isPending}
+                    onClick={() => watchdogCheckMut.mutate()}
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${watchdogCheckMut.isPending ? 'animate-spin' : ''}`}
+                    />
+                    Check Now
+                  </Button>
+                )}
+              </div>
+            </div>
+          )
         )}
 
         {/* KPI Cards */}

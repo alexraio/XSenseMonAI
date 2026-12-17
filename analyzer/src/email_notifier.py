@@ -656,6 +656,93 @@ def render_test_email(*, subject_prefix: str = "") -> tuple[str, str, str]:
     return subject, plain_body, html_body
 
 
+def _format_watchdog_duration(seconds: int | None) -> str:
+    if seconds is None or seconds < 0:
+        return "0s"
+    total = int(seconds)
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours > 0:
+        return f"{hours}h {minutes}m"
+    if minutes > 0:
+        return f"{minutes}m {secs}s"
+    return f"{secs}s"
+
+
+def render_watchdog_email(
+    *,
+    event_type: str,
+    severity: str,
+    title: str,
+    detail: str,
+    target: str,
+    downtime_seconds: int | None = None,
+    subject_prefix: str = "",
+    web_url: str = "",
+) -> tuple[str, str, str]:
+    """Render a Zero-Token Watchdog Dead Man's Switch alert or recovery email."""
+    kind = event_type.strip().lower()
+    clean_sev = (severity or "WARNING").strip().upper()
+    if kind == "recovered":
+        status_label = "RECOVERED"
+        badge_sev = "INFO"
+        dur = _format_watchdog_duration(downtime_seconds)
+        raw_subject = f"[XSenseMon Watchdog] RECOVERED: {title} ({dur})"
+    elif kind == "reminder":
+        status_label = "REMINDER"
+        badge_sev = clean_sev
+        raw_subject = f"[XSenseMon Watchdog] REMINDER ({clean_sev}): {title}"
+    else:
+        status_label = "ALERT"
+        badge_sev = clean_sev
+        raw_subject = f"[XSenseMon Watchdog] {clean_sev}: {title}"
+
+    subject = _format_subject(raw_subject, subject_prefix)
+
+    plain_lines = [
+        f"XSenseMon Telemetry Watchdog — {status_label}",
+        f"Target: {target}",
+        f"Title: {title}",
+    ]
+    if detail:
+        plain_lines.append(f"Detail: {detail}")
+    if kind == "recovered" and downtime_seconds is not None:
+        plain_lines.append(f"Downtime: {_format_watchdog_duration(downtime_seconds)}")
+    if web_url:
+        plain_lines.append(f"Dashboard: {web_url}")
+    plain_body = "\n".join(plain_lines)
+
+    body_parts = [
+        f'<p style="margin:0 0 10px 0;font-size:14px;color:#111827;">'
+        f'<strong>Status:</strong> {html.escape(status_label)}<br>'
+        f'<strong>Target:</strong> <code>{html.escape(target)}</code></p>',
+    ]
+    if detail:
+        body_parts.append(
+            f'<p style="margin:0 0 10px 0;font-size:13.5px;color:#374151;">{html.escape(detail)}</p>'
+        )
+    if kind == "recovered" and downtime_seconds is not None:
+        body_parts.append(
+            f'<p style="margin:0 0 10px 0;font-size:13px;color:#047857;">'
+            f'<strong>Total Downtime:</strong> {html.escape(_format_watchdog_duration(downtime_seconds))}</p>'
+        )
+    if web_url:
+        body_parts.append(
+            f'<p style="margin:12px 0 0 0;font-size:13px;">'
+            f'<a href="{html.escape(web_url, quote=True)}" style="color:#2563eb;">Open XSenseMon Dashboard</a></p>'
+        )
+
+    html_body = _wrap_html_document(
+        brand="XSenseMon Watchdog",
+        severity=badge_sev,
+        title=title,
+        subtitle=f"Telemetry Silence Watchdog — {status_label}",
+        body_html="".join(body_parts),
+        footer_html="Zero-Token Dead Man's Switch",
+    )
+    return subject, plain_body, html_body
+
+
 class EmailNotifier:
     """Sends formatted security alerts via SMTP with severity filtering and safe logging."""
 
@@ -724,6 +811,37 @@ class EmailNotifier:
             self.config.router_source,
             duration_hours,
             subject_prefix=self.config.email_subject_prefix,
+        )
+        return self._deliver(subject=subject, plain_body=plain_body, html_body=html_body)
+
+    def send_watchdog_alert(
+        self,
+        *,
+        event_type: str,
+        severity: str,
+        title: str,
+        detail: str,
+        target: str,
+        downtime_seconds: int | None = None,
+    ) -> bool:
+        if not self.is_configured:
+            return False
+        kind = event_type.strip().lower()
+        if kind != "recovered" and not self.should_send_severity(severity):
+            return False
+        web_url = build_web_report_url(
+            self.config.web_public_host,
+            self.config.web_https_enabled,
+        )
+        subject, plain_body, html_body = render_watchdog_email(
+            event_type=kind,
+            severity=severity,
+            title=title,
+            detail=detail,
+            target=target,
+            downtime_seconds=downtime_seconds,
+            subject_prefix=self.config.email_subject_prefix,
+            web_url=web_url,
         )
         return self._deliver(subject=subject, plain_body=plain_body, html_body=html_body)
 

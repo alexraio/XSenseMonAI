@@ -32,6 +32,7 @@ SCRYPT_DKLEN = 32
 SESSION_TTL_HOURS = 24 * 7
 MAX_PRIVACY_AUDIT_PAYLOAD_CHARS = 32_768
 MAX_PRIVACY_AUDIT_ROWS = 2000
+MAX_WATCHDOG_INCIDENTS = 200
 
 VALID_STATE_NAMESPACES = frozenset(
     {
@@ -39,6 +40,7 @@ VALID_STATE_NAMESPACES = frozenset(
         "scheduler_state",
         "dedup_cache",
         "fritzbox_collector_state",
+        "watchdog_state",
     }
 )
 VALID_RULE_TYPES = frozenset({"flow", "endpoint", "fritzbox"})
@@ -294,6 +296,25 @@ class RuntimeStore:
 
                 CREATE INDEX IF NOT EXISTS idx_suppression_rules_type
                     ON suppression_rules(rule_type);
+
+                CREATE TABLE IF NOT EXISTS watchdog_incidents (
+                    id TEXT PRIMARY KEY,
+                    check_key TEXT NOT NULL,
+                    target TEXT NOT NULL,
+                    severity TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('firing', 'resolved')),
+                    title TEXT NOT NULL,
+                    detail TEXT NOT NULL DEFAULT '',
+                    opened_at TEXT NOT NULL,
+                    resolved_at TEXT DEFAULT NULL,
+                    downtime_seconds INTEGER DEFAULT NULL,
+                    reminder_count INTEGER NOT NULL DEFAULT 0,
+                    acknowledged_at TEXT DEFAULT NULL,
+                    acknowledged_by TEXT NOT NULL DEFAULT ''
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_watchdog_incidents_opened_at
+                    ON watchdog_incidents(opened_at DESC);
                 """
             )
             existing_cols = {
@@ -1930,3 +1951,198 @@ class RuntimeStore:
                     )
 
         return summary
+
+    # ------------------------------------------------------------------
+    # Telemetry Silence Watchdog Incidents
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _row_to_watchdog_incident(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": str(row["id"]),
+            "check_key": str(row["check_key"]),
+            "target": str(row["target"]),
+            "severity": str(row["severity"]),
+            "status": str(row["status"]),
+            "title": str(row["title"]),
+            "detail": str(row["detail"] or ""),
+            "opened_at": str(row["opened_at"]),
+            "resolved_at": row["resolved_at"],
+            "downtime_seconds": (
+                int(row["downtime_seconds"])
+                if row["downtime_seconds"] is not None
+                else None
+            ),
+            "reminder_count": int(row["reminder_count"] or 0),
+            "acknowledged_at": row["acknowledged_at"],
+            "acknowledged_by": str(row["acknowledged_by"] or ""),
+        }
+
+    def open_watchdog_incident(
+        self,
+        *,
+        check_key: str,
+        target: str,
+        severity: str,
+        title: str,
+        detail: str = "",
+        opened_at: str | None = None,
+    ) -> str:
+        """Insert a new firing watchdog incident and prune resolved rows beyond cap."""
+        inc_id = uuid.uuid4().hex[:16]
+        ts = opened_at or _utc_now_iso()
+        clean_sev = severity.strip().upper()
+        if clean_sev not in {"INFO", "WARNING", "CRITICAL"}:
+            clean_sev = "WARNING"
+
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO watchdog_incidents (
+                        id, check_key, target, severity, status, title, detail, opened_at
+                    ) VALUES (?, ?, ?, ?, 'firing', ?, ?, ?)
+                    """,
+                    (
+                        inc_id,
+                        str(check_key)[:120],
+                        str(target)[:160],
+                        clean_sev,
+                        str(title)[:240],
+                        str(detail or "")[:1000],
+                        ts,
+                    ),
+                )
+                conn.execute(
+                    """
+                    DELETE FROM watchdog_incidents
+                    WHERE status = 'resolved'
+                      AND id NOT IN (
+                          SELECT id FROM watchdog_incidents
+                          ORDER BY opened_at DESC, rowid DESC
+                          LIMIT ?
+                      )
+                    """,
+                    (MAX_WATCHDOG_INCIDENTS,),
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+        return inc_id
+
+    def update_watchdog_incident_reminder(
+        self, incident_id: str, *, detail: str | None = None
+    ) -> None:
+        """Increment reminder counter and optionally refresh incident detail."""
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                if detail is not None:
+                    conn.execute(
+                        """
+                        UPDATE watchdog_incidents
+                        SET reminder_count = reminder_count + 1, detail = ?
+                        WHERE id = ? AND status = 'firing'
+                        """,
+                        (str(detail)[:1000], incident_id),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE watchdog_incidents
+                        SET reminder_count = reminder_count + 1
+                        WHERE id = ? AND status = 'firing'
+                        """,
+                        (incident_id,),
+                    )
+                conn.execute("COMMIT")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+
+    def resolve_watchdog_incident(
+        self,
+        incident_id: str,
+        *,
+        detail: str = "",
+        resolved_at: str | None = None,
+        downtime_seconds: int = 0,
+    ) -> None:
+        """Mark an active watchdog incident as resolved with recorded downtime."""
+        ts = resolved_at or _utc_now_iso()
+        safe_downtime = max(0, int(downtime_seconds))
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    """
+                    UPDATE watchdog_incidents
+                    SET status = 'resolved',
+                        resolved_at = ?,
+                        downtime_seconds = ?,
+                        detail = CASE WHEN ? != '' THEN ? ELSE detail END
+                    WHERE id = ?
+                    """,
+                    (ts, safe_downtime, detail, str(detail)[:1000], incident_id),
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+
+    def acknowledge_watchdog_incident(self, incident_id: str, *, actor: str) -> bool:
+        """Acknowledge an active watchdog incident to mute intermediate reminders."""
+        ts = _utc_now_iso()
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cur = conn.execute(
+                    """
+                    UPDATE watchdog_incidents
+                    SET acknowledged_at = ?, acknowledged_by = ?
+                    WHERE id = ? AND status = 'firing'
+                    """,
+                    (ts, str(actor or "admin")[:80], incident_id),
+                )
+                conn.execute("COMMIT")
+                return cur.rowcount > 0
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+
+    def list_watchdog_incidents(
+        self, *, limit: int = 50, status: str = ""
+    ) -> list[dict[str, Any]]:
+        """List recent watchdog incidents ordered newest-first."""
+        safe_limit = max(1, min(int(limit), MAX_WATCHDOG_INCIDENTS))
+        clean_status = (status or "").strip().lower()
+        with self._connect() as conn:
+            if clean_status in {"firing", "resolved"}:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM watchdog_incidents
+                    WHERE status = ?
+                    ORDER BY opened_at DESC, rowid DESC
+                    LIMIT ?
+                    """,
+                    (clean_status, safe_limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM watchdog_incidents
+                    ORDER BY opened_at DESC, rowid DESC
+                    LIMIT ?
+                    """,
+                    (safe_limit,),
+                ).fetchall()
+        return [self._row_to_watchdog_incident(r) for r in rows]
+
+    def get_open_watchdog_incidents(self) -> list[dict[str, Any]]:
+        """Return all currently firing watchdog incidents."""
+        return self.list_watchdog_incidents(limit=MAX_WATCHDOG_INCIDENTS, status="firing")

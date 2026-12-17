@@ -474,6 +474,51 @@ export interface BackupRestoreResponse {
   safety_snapshot: string
 }
 
+export interface WatchdogCheckStatus {
+  key: string
+  label: string
+  target: string
+  status: 'ok' | 'grace' | 'firing' | 'unarmed' | 'skipped' | string
+  severity: 'INFO' | 'WARNING' | 'CRITICAL' | string
+  detail: string
+  last_seen_at?: string | null
+  opened_at?: string | null
+  incident_id?: string | null
+}
+
+export interface WatchdogIncident {
+  id: string
+  check_key: string
+  target: string
+  severity: 'INFO' | 'WARNING' | 'CRITICAL' | string
+  status: 'firing' | 'resolved' | string
+  title: string
+  detail: string
+  opened_at: string
+  resolved_at: string | null
+  downtime_seconds: number | null
+  reminder_count: number
+  acknowledged_at: string | null
+  acknowledged_by: string
+}
+
+export interface WatchdogStatusResponse {
+  enabled: boolean
+  setup_completed: boolean
+  last_checked_at: string | null
+  checks: WatchdogCheckStatus[]
+  active_incidents: WatchdogIncident[]
+  incidents: WatchdogIncident[]
+  watched_agents: string[]
+  config: {
+    router_silence_minutes: number
+    pipeline_grace_minutes: number
+    agent_silence_minutes: number
+    reminder_cooldown_minutes: number
+    send_recovery: boolean
+  }
+}
+
 export class ApiError extends Error {
   status: number
   constructor(status: number, message: string) {
@@ -1029,4 +1074,21 @@ export const api = {
       { method: 'POST', body: fd },
     )
   },
+
+  getWatchdogStatus: () => request<WatchdogStatusResponse>('/api/watchdog/status'),
+  runWatchdogCheck: () =>
+    request<WatchdogStatusResponse>('/api/watchdog/check', { method: 'POST' }),
+  ackWatchdogIncident: (incidentId: string) =>
+    request<{ ok: boolean; incident_id: string }>(
+      `/api/watchdog/incidents/${encodeURIComponent(incidentId)}/ack`,
+      { method: 'POST' },
+    ),
+  setWatchdogAgent: (host: string, watched: boolean) =>
+    request<{ ok: boolean; host: string; watched: boolean; watched_agents: string[] }>(
+      `/api/watchdog/agents/${encodeURIComponent(host)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ watched }),
+      },
+    ),
 }
