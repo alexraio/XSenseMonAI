@@ -5,7 +5,6 @@ import {
   Cpu,
   Download,
   Filter,
-  Globe,
   Lightbulb,
   Pencil,
   Plus,
@@ -15,7 +14,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { AppShell, type SidebarItem } from '@/components/layout/AppShell'
 import {
@@ -30,8 +29,6 @@ import {
   DataTableWrapper,
   HelpPopover,
   Input,
-  KeyValueRow,
-  KeyValueTable,
   ModalDialog,
   Select,
   Switch,
@@ -40,7 +37,6 @@ import {
 } from '@/components/ui/Primitives'
 import {
   api,
-  type GlobalWhitelists,
   type KnownEndpointRule,
   type KnownFlowRule,
   type KnownFritzBoxRule,
@@ -48,7 +44,7 @@ import {
 } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 
-type RulesTab = 'flows' | 'endpoint' | 'fritzbox' | 'whitelists'
+type RulesTab = 'flows' | 'endpoint' | 'fritzbox'
 
 function formatFlowEndpoint(
   host?: string,
@@ -74,7 +70,7 @@ export function RulesPage() {
 
   const initialTab = (searchParams.get('tab') as RulesTab) || 'flows'
   const [activeTab, setActiveTab] = useState<RulesTab>(
-    ['flows', 'endpoint', 'fritzbox', 'whitelists'].includes(initialTab) ? initialTab : 'flows',
+    ['flows', 'endpoint', 'fritzbox'].includes(initialTab) ? initialTab : 'flows',
   )
   const [searchQuery, setSearchQuery] = useState('')
   const [advisorHours, setAdvisorHours] = useState<number>(24)
@@ -106,13 +102,6 @@ export function RulesPage() {
   const [importText, setImportText] = useState('')
   const [importError, setImportError] = useState('')
 
-  const [wlForm, setWlForm] = useState<GlobalWhitelists>({
-    whitelist_internal_ips: '',
-    whitelist_external_ips: '',
-    whitelist_outbound_ports: '',
-    whitelist_flows: '',
-  })
-
   const { data, isLoading } = useQuery({
     queryKey: ['rules-bundle'],
     queryFn: api.getRules,
@@ -121,14 +110,7 @@ export function RulesPage() {
   const suggestionsQuery = useQuery({
     queryKey: ['rules-suggestions', advisorHours],
     queryFn: () => api.getRuleSuggestions(advisorHours, 10),
-    enabled: activeTab !== 'whitelists',
   })
-
-  useEffect(() => {
-    if (data?.whitelists) {
-      setWlForm(data.whitelists)
-    }
-  }, [data?.whitelists])
 
   const selectTab = (tab: RulesTab) => {
     setActiveTab(tab)
@@ -199,20 +181,6 @@ export function RulesPage() {
       pushToast('Rule deleted.', 'ok')
     },
     onError: (err) => pushToast(err instanceof Error ? err.message : 'Delete failed', 'error'),
-  })
-
-  const saveWhitelists = useMutation({
-    mutationFn: () => api.updateWhitelists(wlForm),
-    onSuccess: (res) => {
-      invalidateRules()
-      pushToast(
-        res.vector_reloaded
-          ? `Whitelists saved (v${res.config_version}, Vector reloaded).`
-          : `Whitelists saved (v${res.config_version}).`,
-        'ok',
-      )
-    },
-    onError: (err) => pushToast(err instanceof Error ? err.message : 'Save failed', 'error'),
   })
 
   const importRulesMut = useMutation({
@@ -381,12 +349,6 @@ export function RulesPage() {
       icon: <Router className="h-3.5 w-3.5" />,
       tooltipTopic: 'rules_fritzbox',
     },
-    {
-      id: 'whitelists',
-      label: 'Global Whitelists',
-      icon: <Globe className="h-3.5 w-3.5" />,
-      tooltipTopic: 'rules_whitelists',
-    },
   ]
 
   return (
@@ -421,9 +383,7 @@ export function RulesPage() {
                   ? 'flow'
                   : activeTab === 'endpoint'
                     ? 'endpoint'
-                    : activeTab === 'fritzbox'
-                      ? 'fritzbox'
-                      : 'all',
+                    : 'fritzbox',
               )}
               className="inline-flex h-7 items-center gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[12px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]"
             >
@@ -452,7 +412,6 @@ export function RulesPage() {
               { id: 'flows', label: `Known Flows (${data?.counts.flows ?? 0})` },
               { id: 'endpoint', label: `Endpoint Rules (${data?.counts.endpoint_rules ?? 0})` },
               { id: 'fritzbox', label: `FRITZ!Box Rules (${data?.counts.fritzbox_rules ?? 0})` },
-              { id: 'whitelists', label: 'Global Whitelists' },
             ]}
             activeId={activeTab}
             onSelect={(id) => selectTab(id as RulesTab)}
@@ -461,9 +420,7 @@ export function RulesPage() {
       </div>
 
       <div className="mx-auto max-w-7xl space-y-4 px-4 py-5 sm:px-6">
-        {activeTab !== 'whitelists' && (
-          <>
-            <Card className="p-3.5">
+        <Card className="p-3.5">
               <details
                 className="xsm-details"
                 open={currentTabSuggestions.length > 0}
@@ -601,8 +558,6 @@ export function RulesPage() {
                 </div>
               )}
             </div>
-          </>
-        )}
 
         {activeTab === 'flows' && (
           <div className="space-y-2">
@@ -926,86 +881,6 @@ export function RulesPage() {
             </table>
           </DataTableWrapper>
           </div>
-        )}
-
-        {activeTab === 'whitelists' && (
-          <Card className="p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="flex items-center gap-1.5">
-                  <h2 className="text-[15px] font-semibold">Global Whitelists &amp; Ports</h2>
-                  <HelpPopover topic="global_whitelists" />
-                </div>
-                <p className="text-[12.5px] text-[var(--text-secondary)]">
-                  Changes to Whitelist Outbound Ports automatically re-render Vector config and
-                  trigger a hot-reload.
-                </p>
-              </div>
-              {isAdmin && (
-                <Button
-                  variant="primary"
-                  size="sm"
-                  disabled={saveWhitelists.isPending}
-                  onClick={() => saveWhitelists.mutate()}
-                >
-                  Save Whitelists
-                </Button>
-              )}
-            </div>
-
-            <KeyValueTable>
-              <KeyValueRow
-                label="Whitelist Internal IPs"
-                hint="Comma-separated internal host IPs/CIDRs exempt from Tier 1 alerts."
-              >
-                <Input
-                  value={wlForm.whitelist_internal_ips}
-                  disabled={!isAdmin}
-                  onChange={(e) =>
-                    setWlForm((f) => ({ ...f, whitelist_internal_ips: e.target.value }))
-                  }
-                  placeholder="192.168.1.50,10.0.0.0/24"
-                />
-              </KeyValueRow>
-              <KeyValueRow
-                label="Whitelist External IPs"
-                hint="Comma-separated trusted external IPs/CIDRs."
-              >
-                <Input
-                  value={wlForm.whitelist_external_ips}
-                  disabled={!isAdmin}
-                  onChange={(e) =>
-                    setWlForm((f) => ({ ...f, whitelist_external_ips: e.target.value }))
-                  }
-                  placeholder="198.51.100.10,203.0.113.0/24"
-                />
-              </KeyValueRow>
-              <KeyValueRow
-                label="Whitelist Outbound Ports"
-                hint="Comma-separated outbound destination ports dropped early by Vector."
-              >
-                <Input
-                  value={wlForm.whitelist_outbound_ports}
-                  disabled={!isAdmin}
-                  onChange={(e) =>
-                    setWlForm((f) => ({ ...f, whitelist_outbound_ports: e.target.value }))
-                  }
-                  placeholder="53,80,123,443,465,587,853,993,51820,1194"
-                />
-              </KeyValueRow>
-              <KeyValueRow
-                label="Inline Whitelist Flows"
-                hint="Semicolon-separated compact rules (e.g. nas>198.51.100.10:443/tcp)."
-              >
-                <Input
-                  value={wlForm.whitelist_flows}
-                  disabled={!isAdmin}
-                  onChange={(e) => setWlForm((f) => ({ ...f, whitelist_flows: e.target.value }))}
-                  placeholder="workstation-1>198.51.100.20:8443/tcp"
-                />
-              </KeyValueRow>
-            </KeyValueTable>
-          </Card>
         )}
       </div>
 

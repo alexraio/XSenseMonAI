@@ -158,7 +158,9 @@ transforms:
         }
 
         env_wl, env_err = get_env_var("WHITELIST_OUTBOUND_PORTS")
-        wl_str = if env_err == null { env_wl } else { "53,80,123,443,465,587,853,993,51820,1194" }
+        wl_raw = if env_err == null { env_wl } else { "" }
+        wl_clean = replace(strip_whitespace(wl_raw), " ", "")
+        wl_str = if wl_clean != "" { wl_clean } else { "53,80,123,443,465,587,853,993,51820,1194" }
         whitelist_ports = split(wl_str, ",")
 
         env_wan, wan_err = get_env_var("PFSENSE_WAN_INTERFACES")

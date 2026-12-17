@@ -110,6 +110,7 @@ def create_app(
                     legacy_fritzbox_state_dir=resolved_legacy_fritzbox,
                     rename_migrated_rules=True,
                 )
+                rules.migrate_inline_whitelist_flows_to_store(active_store, actor="system")
                 app.state.store = active_store
                 app.state.loki_url = resolved_loki
                 app.state.vector_url = resolved_vector_url

@@ -36,7 +36,7 @@ def test_help_topics_and_nav_tooltips_are_wired_without_dangling_or_orphan_keys(
     defined_nav_tooltips = _extract_ts_object_keys(help_src, "NAV_TOOLTIPS")
 
     assert len(defined_help_topics) >= 25
-    assert len(defined_nav_tooltips) == 19
+    assert len(defined_nav_tooltips) == 18
 
     # Ensure every HELP_TOPICS entry has non-empty title and summary
     for topic in sorted(defined_help_topics):

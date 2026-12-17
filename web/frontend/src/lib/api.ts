@@ -813,17 +813,6 @@ export const api = {
     }),
   deleteFritzBoxRule: (id: string) =>
     request<{ ok: boolean }>(`/api/rules/fritzbox/${id}`, { method: 'DELETE' }),
-
-  updateWhitelists: (body: Partial<GlobalWhitelists>) =>
-    request<{
-      ok: boolean
-      config_version: number
-      vector_reloaded: boolean
-      whitelists: GlobalWhitelists
-    }>('/api/rules/whitelists', {
-      method: 'PUT',
-      body: JSON.stringify(body),
-    }),
   getRulesExportUrl: (ruleType: 'all' | 'flow' | 'endpoint' | 'fritzbox' = 'all') =>
     `/api/rules/export?rule_type=${encodeURIComponent(ruleType)}`,
   importRulesJson: (body: {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -10,7 +11,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
 from runtime_store import RuntimeStore
 from src.known_endpoint_rules import KnownEndpointRule, KnownEndpointRulesStore
-from src.known_flows import KnownFlowRule, KnownFlowsStore
+from src.known_flows import KnownFlowRule, KnownFlowsStore, parse_compact_flow_rule
 from src.known_fritzbox_rules import KnownFritzBoxRule, KnownFritzBoxRulesStore
 
 from ..deps import (
@@ -25,6 +26,7 @@ from ..deps import (
 from ..loki_reader import fetch_rule_advisor_suggestions
 
 router = APIRouter(prefix="/api/rules", tags=["rules"])
+logger = logging.getLogger("xsensemon.rules")
 
 _WHITELIST_KEYS = (
     "whitelist_internal_ips",
@@ -78,8 +80,8 @@ def _build_fritzbox_store(store: RuntimeStore) -> KnownFritzBoxRulesStore:
     return KnownFritzBoxRulesStore(file_path=None, runtime_store=store)
 
 
-def _validate_flow_rule_not_catchall(rule: KnownFlowRule) -> None:
-    if (
+def _is_catchall_flow_rule(rule: KnownFlowRule) -> bool:
+    return (
         rule.src_ip == "*"
         and rule.src_host == "*"
         and rule.src_mac == "*"
@@ -88,7 +90,11 @@ def _validate_flow_rule_not_catchall(rule: KnownFlowRule) -> None:
         and rule.dst_mac == "*"
         and not rule.ports
         and not rule.src_ports
-    ):
+    )
+
+
+def _validate_flow_rule_not_catchall(rule: KnownFlowRule) -> None:
+    if _is_catchall_flow_rule(rule):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
@@ -96,6 +102,49 @@ def _validate_flow_rule_not_catchall(rule: KnownFlowRule) -> None:
                 "Specify at least one source, destination, or port."
             ),
         )
+
+
+def migrate_inline_whitelist_flows_to_store(
+    store: RuntimeStore,
+    actor: str = "system",
+) -> int:
+    """One-shot migration of inline `whitelist_flows` into editable Known Flows rules."""
+    raw = store.get_raw_settings()
+    raw_csv = str(raw.get("whitelist_flows") or "").strip()
+    if not raw_csv:
+        return 0
+
+    flows_store = KnownFlowsStore(file_path=None, runtime_store=store)
+    migrated = 0
+    remaining: list[str] = []
+
+    for chunk in raw_csv.replace("\n", ";").split(";"):
+        expr = chunk.strip()
+        if not expr:
+            continue
+        try:
+            rule = parse_compact_flow_rule(expr, description="Migrated from WHITELIST_FLOWS")
+            if _is_catchall_flow_rule(rule):
+                logger.warning("Skipping catch-all inline whitelist_flows expression '%s'", expr)
+                remaining.append(expr)
+                continue
+            flows_store.add_rule(rule)
+            migrated += 1
+        except (ValueError, ValidationError) as exc:
+            logger.warning("Skipping invalid inline whitelist_flows expression '%s': %s", expr, exc)
+            remaining.append(expr)
+
+    new_csv = ";".join(remaining)
+    if new_csv != raw_csv:
+        store.update_settings({"whitelist_flows": new_csv}, actor=actor)
+
+    if migrated > 0:
+        store.record_audit_event(
+            actor=actor,
+            action="rule.flow.migrate_inline",
+            detail=f"Migrated {migrated} inline WHITELIST_FLOWS rule(s) to Known Flows",
+        )
+    return migrated
 
 
 def _validate_endpoint_rule_not_catchall(rule: KnownEndpointRule) -> None:

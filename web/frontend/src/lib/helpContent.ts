@@ -9,7 +9,7 @@ export const NAV_TOOLTIPS = {
   nav_dashboard: 'Live security KPIs, telemetry timeline, watchdog alerts, and recent AI reports.',
   nav_network: 'Discovered LAN devices, enrolled endpoint agents, and raw event explorer.',
   nav_reports: 'AI security analyses with findings, remediation steps, and rule suggestions.',
-  nav_rules: 'Zero-Token suppression rules, Rule Advisor suggestions, and global whitelists.',
+  nav_rules: 'Zero-Token suppression rules and Rule Advisor suggestions for flows, endpoints, and FRITZ!Box.',
   nav_settings: 'Router topology, LLM engine, privacy audit, notifications, thresholds, and backups.',
   net_devices: 'LAN hosts merged from DHCP leases, PTR lookups, FRITZ!Box, and agents.',
   net_agents: 'Health, version, and opt-in watchdog status for enrolled endpoint agents.',
@@ -18,12 +18,11 @@ export const NAV_TOOLTIPS = {
   rules_flows: 'Identity-aware traffic rules (Hostname -> MAC -> IP) evaluated before AI calls.',
   rules_endpoint: 'Rules silencing known benign auth, persistence, or socket events on hosts.',
   rules_fritzbox: 'Rules silencing benign FRITZ!Box TR-064 events such as scheduled reconnects.',
-  rules_whitelists: 'Broad global exclusions by IP, CIDR, or outbound port.',
   settings_router: 'Primary router mode, Double-NAT DMZ detection, and interface CIDR mappings.',
   settings_ai: 'Analyzer LLM provider, reasoning budget, cloud anonymization, and XSenseBot.',
   settings_privacy: 'Audit log of outbound cloud LLM calls, masked entity counts, and retention.',
   settings_notifications: 'Telegram Bot and SMTP email alerting configuration and test triggers.',
-  settings_detection: 'Onboarding/steady lifecycle, Zero-Token thresholds, and watchdog timers.',
+  settings_detection: 'Onboarding/steady lifecycle, Zero-Token thresholds, outbound port/external IP exclusions, and watchdog timers.',
   settings_system: 'Self-signed HTTPS listener, TLS certificates, service status, and encrypted backups.',
 } as const satisfies Record<string, string>
 
@@ -137,12 +136,21 @@ export const HELP_TOPICS = {
       'Suppresses expected AVM FRITZ!Box TR-064 events, such as nightly ISP PPPoE reconnects or known guest devices, optionally scoped to a daily UTC time window.',
     example: 'time_window_utc: "02:00-04:00"',
   },
-  global_whitelists: {
-    title: 'Global Whitelists',
+  whitelisted_outbound_ports: {
+    title: 'Whitelisted Outbound Ports',
     summary:
-      'Coarse exclusions applied across all hosts or ports. Internal IP exclusions only apply to allowed outbound connections (never hiding blocked lateral or blocked outbound traffic).',
+      'Allowed outbound destination ports (LAN to WAN, action=pass) dropped early by Vector before reaching Loki or the Analyzer. Saving automatically triggers a Vector hot-reload.',
     caution:
-      'Global whitelists have wide blast radius. Prefer narrow Known Flows rules whenever possible so unexpected ports on a host still raise alerts.',
+      'Keep this list limited to standard infrastructure ports (DNS, HTTP/S, NTP, Mail, VPN). Add host-specific uncommon ports as narrow Known Flows rules instead.',
+    example: '53,80,123,443,465,587,853,993,51820,1194',
+  },
+  trusted_external_ips: {
+    title: 'Trusted External IPs / CIDRs',
+    summary:
+      'External public IPs or CIDR ranges (such as your own VPS or remote office) excluded across Tier 1 outbound anomalies, Tier 2 allowed inbound/auth events, and Tier 3 WAN blocks.',
+    caution:
+      'Use only for external infrastructure you own and trust. Broad CIDR ranges can hide genuine inbound probes or outbound callbacks.',
+    example: '198.51.100.10,203.0.113.0/24',
   },
   double_nat_dmz: {
     title: 'Behind Upstream Router / FRITZ!Box DMZ',

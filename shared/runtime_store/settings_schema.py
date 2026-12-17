@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -326,6 +327,63 @@ def coerce_setting_value(spec: SettingSpec, raw: Any) -> Any:
     return str(raw).strip()
 
 
+def _normalize_csv_ports(raw: str) -> str:
+    """Validate and normalize comma-separated TCP/UDP ports (1-65535)."""
+    seen: set[str] = set()
+    normalized: list[str] = []
+    for part in raw.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        if not token.isdigit():
+            raise ValueError(
+                f"Invalid port in whitelist_outbound_ports: '{token}' (must be 1-65535)"
+            )
+        port_num = int(token)
+        if port_num < 1 or port_num > 65535:
+            raise ValueError(
+                f"Invalid port in whitelist_outbound_ports: '{token}' (must be 1-65535)"
+            )
+        canonical = str(port_num)
+        if canonical not in seen:
+            seen.add(canonical)
+            normalized.append(canonical)
+    return ",".join(normalized)
+
+
+def _normalize_csv_ip_or_cidr(raw: str, *, setting_name: str) -> str:
+    """Validate and normalize comma-separated IPv4/IPv6 addresses or CIDRs."""
+    seen: set[str] = set()
+    normalized: list[str] = []
+    for part in raw.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        try:
+            ipaddress.ip_network(token, strict=False)
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid IP or CIDR in {setting_name}: '{token}'"
+            ) from exc
+        if token not in seen:
+            seen.add(token)
+            normalized.append(token)
+    return ",".join(normalized)
+
+
+def _normalize_csv_tokens(raw: str) -> str:
+    """Normalize comma-separated tokens preserving order (allows hostnames/MACs)."""
+    seen: set[str] = set()
+    normalized: list[str] = []
+    for part in raw.split(","):
+        token = part.strip()
+        if not token or token in seen:
+            continue
+        seen.add(token)
+        normalized.append(token)
+    return ",".join(normalized)
+
+
 def validate_settings_updates(updates: Mapping[str, Any]) -> dict[str, Any]:
     """Validate and coerce incoming settings updates against SETTINGS_SPECS."""
     cleaned: dict[str, Any] = {}
@@ -398,6 +456,14 @@ def validate_settings_updates(updates: Mapping[str, Any]) -> dict[str, Any]:
             "email_subject_prefix",
         } and ("\r" in str(coerced) or "\n" in str(coerced)):
             raise ValueError(f"{key} must not contain newline characters")
+        if key == "whitelist_outbound_ports":
+            coerced = _normalize_csv_ports(str(coerced))
+        if key == "whitelist_external_ips":
+            coerced = _normalize_csv_ip_or_cidr(
+                str(coerced), setting_name="whitelist_external_ips"
+            )
+        if key == "whitelist_internal_ips":
+            coerced = _normalize_csv_tokens(str(coerced))
 
         cleaned[key] = coerced
     return cleaned

@@ -21,6 +21,7 @@ from ..discovery_service import (
     verify_telegram_bot,
 )
 from ..loki_reader import discover_pfsense_syslog
+from .rules import migrate_inline_whitelist_flows_to_store
 
 router = APIRouter(prefix="/api/discovery", tags=["discovery"])
 
@@ -117,6 +118,7 @@ def import_legacy_env(
                 imported.setdefault("pfsense_dmz_subnet", cidr)
 
     version = store.update_settings(imported, actor=admin["username"], skip_empty_secrets=False)
+    migrate_inline_whitelist_flows_to_store(store, actor=admin["username"])
     sync_vector_runtime_config(request, store)
     return {
         "imported": True,
