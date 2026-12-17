@@ -1987,8 +1987,11 @@ class RuntimeStore:
         detail: str = "",
         opened_at: str | None = None,
     ) -> str:
-        """Insert a new firing watchdog incident and prune resolved rows beyond cap."""
-        inc_id = uuid.uuid4().hex[:16]
+        """Insert a new firing watchdog incident (deduplicated per check_key) and prune resolved rows."""
+        clean_key = str(check_key)[:120]
+        clean_target = str(target)[:160]
+        clean_title = str(title)[:240]
+        clean_detail = str(detail or "")[:1000]
         ts = opened_at or _utc_now_iso()
         clean_sev = severity.strip().upper()
         if clean_sev not in {"INFO", "WARNING", "CRITICAL"}:
@@ -1997,6 +2000,29 @@ class RuntimeStore:
         with self._lock, self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                existing = conn.execute(
+                    """
+                    SELECT id FROM watchdog_incidents
+                    WHERE check_key = ? AND status = 'firing'
+                    ORDER BY opened_at DESC, rowid DESC
+                    LIMIT 1
+                    """,
+                    (clean_key,),
+                ).fetchone()
+                if existing is not None:
+                    existing_id = str(existing["id"])
+                    conn.execute(
+                        """
+                        UPDATE watchdog_incidents
+                        SET severity = ?, title = ?, detail = ?
+                        WHERE id = ?
+                        """,
+                        (clean_sev, clean_title, clean_detail, existing_id),
+                    )
+                    conn.execute("COMMIT")
+                    return existing_id
+
+                inc_id = uuid.uuid4().hex[:16]
                 conn.execute(
                     """
                     INSERT INTO watchdog_incidents (
@@ -2005,11 +2031,11 @@ class RuntimeStore:
                     """,
                     (
                         inc_id,
-                        str(check_key)[:120],
-                        str(target)[:160],
+                        clean_key,
+                        clean_target,
                         clean_sev,
-                        str(title)[:240],
-                        str(detail or "")[:1000],
+                        clean_title,
+                        clean_detail,
                         ts,
                     ),
                 )
@@ -2089,6 +2115,39 @@ class RuntimeStore:
                     (ts, safe_downtime, detail, str(detail)[:1000], incident_id),
                 )
                 conn.execute("COMMIT")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+
+    def resolve_watchdog_incidents_by_check_key(
+        self,
+        check_key: str,
+        *,
+        detail: str = "",
+        resolved_at: str | None = None,
+        downtime_seconds: int = 0,
+    ) -> int:
+        """Resolve all active firing watchdog incidents for a given check_key."""
+        ts = resolved_at or _utc_now_iso()
+        safe_downtime = max(0, int(downtime_seconds))
+        clean_detail = str(detail)[:1000]
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cur = conn.execute(
+                    """
+                    UPDATE watchdog_incidents
+                    SET status = 'resolved',
+                        resolved_at = ?,
+                        downtime_seconds = ?,
+                        detail = CASE WHEN ? != '' THEN ? ELSE detail END
+                    WHERE check_key = ? AND status = 'firing'
+                    """,
+                    (ts, safe_downtime, detail, clean_detail, str(check_key)[:120]),
+                )
+                conn.execute("COMMIT")
+                return cur.rowcount
             except Exception:
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")

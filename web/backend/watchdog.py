@@ -190,6 +190,7 @@ class TelemetryWatchdog:
         now: datetime,
         raw_settings: dict[str, Any],
         open_by_id: dict[str, dict[str, Any]],
+        open_by_key: dict[str, list[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
         """Update state machine for one check and dispatch alerts/recovery if needed."""
         now_iso = now.isoformat()
@@ -206,17 +207,23 @@ class TelemetryWatchdog:
             return entry
 
         incident_id = str(entry.get("incident_id") or "")
-        open_inc = open_by_id.get(incident_id) if incident_id else None
+        key_open = (open_by_key or {}).get(key, [])
+        open_inc = (
+            (open_by_id.get(incident_id) if incident_id else None)
+            or (key_open[0] if key_open else None)
+        )
 
         if healthy:
             entry["first_unhealthy_at"] = None
-            if open_inc is not None:
-                opened_dt = _parse_iso(open_inc.get("opened_at")) or _parse_iso(
-                    entry.get("opened_at")
-                ) or now
+            if open_inc is not None or key_open:
+                opened_dt = (
+                    _parse_iso(open_inc.get("opened_at") if open_inc else None)
+                    or _parse_iso(entry.get("opened_at"))
+                    or now
+                )
                 downtime_sec = max(0, int((now - opened_dt).total_seconds()))
-                self.store.resolve_watchdog_incident(
-                    open_inc["id"],
+                self.store.resolve_watchdog_incidents_by_check_key(
+                    key,
                     detail=detail,
                     resolved_at=now_iso,
                     downtime_seconds=downtime_sec,
@@ -271,8 +278,10 @@ class TelemetryWatchdog:
             )
             return entry
 
-        # Already firing: check reminder cooldown unless acknowledged
+        # Already firing: adopt incident_id/opened_at in case it originated from another check/duplicate
         entry["status"] = "firing"
+        entry["incident_id"] = open_inc["id"]
+        entry["opened_at"] = open_inc.get("opened_at") or entry.get("opened_at")
         if open_inc.get("acknowledged_at"):
             return entry
         if reminder_cooldown_seconds > 0:
@@ -333,6 +342,9 @@ class TelemetryWatchdog:
 
             open_incidents = self.store.get_open_watchdog_incidents()
             open_by_id = {inc["id"]: inc for inc in open_incidents}
+            open_by_key: dict[str, list[dict[str, Any]]] = {}
+            for inc in open_incidents:
+                open_by_key.setdefault(inc["check_key"], []).append(inc)
 
             # 1. Loki readiness
             loki_ok, loki_detail = self._loki_ready_probe()
@@ -350,6 +362,7 @@ class TelemetryWatchdog:
                 now=current_now,
                 raw_settings=raw,
                 open_by_id=open_by_id,
+                open_by_key=open_by_key,
             )
 
             # 2. Vector internal health
@@ -369,6 +382,7 @@ class TelemetryWatchdog:
                     now=current_now,
                     raw_settings=raw,
                     open_by_id=open_by_id,
+                    open_by_key=open_by_key,
                 )
 
             # 3. Analyzer heartbeat
@@ -407,6 +421,7 @@ class TelemetryWatchdog:
                 now=current_now,
                 raw_settings=raw,
                 open_by_id=open_by_id,
+                open_by_key=open_by_key,
             )
 
             # 4. FRITZ!Box Collector heartbeat (only when primary router is fritzbox)
@@ -443,17 +458,16 @@ class TelemetryWatchdog:
                     now=current_now,
                     raw_settings=raw,
                     open_by_id=open_by_id,
+                    open_by_key=open_by_key,
                 )
             elif "service_fritzbox_collector" in checks_state:
-                old_fb = checks_state.pop("service_fritzbox_collector")
-                old_inc = open_by_id.get(str(old_fb.get("incident_id") or ""))
-                if old_inc is not None:
-                    self.store.resolve_watchdog_incident(
-                        old_inc["id"],
-                        detail="Router source switched to pfSense",
-                        resolved_at=current_now.isoformat(),
-                        downtime_seconds=0,
-                    )
+                checks_state.pop("service_fritzbox_collector")
+                self.store.resolve_watchdog_incidents_by_check_key(
+                    "service_fritzbox_collector",
+                    detail="Router source switched to pfSense",
+                    resolved_at=current_now.isoformat(),
+                    downtime_seconds=0,
+                )
 
             # 5. Router telemetry silence (suppressed when Loki itself is down)
             router_entry = dict(checks_state.get("router_telemetry") or {})
@@ -477,6 +491,7 @@ class TelemetryWatchdog:
                     now=current_now,
                     raw_settings=raw,
                     open_by_id=open_by_id,
+                    open_by_key=open_by_key,
                 )
             else:
                 r_logql = (
@@ -505,6 +520,7 @@ class TelemetryWatchdog:
                         now=current_now,
                         raw_settings=raw,
                         open_by_id=open_by_id,
+                        open_by_key=open_by_key,
                     )
                 else:
                     silence_sec = max(0, int((current_now - prev_r).total_seconds()))
@@ -528,21 +544,20 @@ class TelemetryWatchdog:
                         now=current_now,
                         raw_settings=raw,
                         open_by_id=open_by_id,
+                        open_by_key=open_by_key,
                     )
 
             # 6. Opt-in Endpoint Agents
             active_agent_keys = {f"agent:{h}" for h in watched_agents}
             for existing_key in list(checks_state.keys()):
                 if existing_key.startswith("agent:") and existing_key not in active_agent_keys:
-                    removed_entry = checks_state.pop(existing_key)
-                    rem_inc = open_by_id.get(str(removed_entry.get("incident_id") or ""))
-                    if rem_inc is not None:
-                        self.store.resolve_watchdog_incident(
-                            rem_inc["id"],
-                            detail="Endpoint agent removed from Watchdog",
-                            resolved_at=current_now.isoformat(),
-                            downtime_seconds=0,
-                        )
+                    checks_state.pop(existing_key)
+                    self.store.resolve_watchdog_incidents_by_check_key(
+                        existing_key,
+                        detail="Endpoint agent removed from Watchdog",
+                        resolved_at=current_now.isoformat(),
+                        downtime_seconds=0,
+                    )
 
             for host in watched_agents:
                 akey = f"agent:{host}"
@@ -565,6 +580,7 @@ class TelemetryWatchdog:
                         now=current_now,
                         raw_settings=raw,
                         open_by_id=open_by_id,
+                        open_by_key=open_by_key,
                     )
                     continue
 
@@ -604,6 +620,7 @@ class TelemetryWatchdog:
                     now=current_now,
                     raw_settings=raw,
                     open_by_id=open_by_id,
+                    open_by_key=open_by_key,
                 )
 
             self.store.set_state_blob(
@@ -625,13 +642,11 @@ class TelemetryWatchdog:
             if isinstance(checks, dict) and akey in checks:
                 checks.pop(akey, None)
                 self.store.set_state_blob("watchdog_state", state)
-            for inc in self.store.get_open_watchdog_incidents():
-                if inc["check_key"] == akey:
-                    self.store.resolve_watchdog_incident(
-                        inc["id"],
-                        detail="Endpoint agent unwatched by administrator",
-                        downtime_seconds=0,
-                    )
+            self.store.resolve_watchdog_incidents_by_check_key(
+                akey,
+                detail="Endpoint agent unwatched by administrator",
+                downtime_seconds=0,
+            )
 
     def get_status(self) -> dict[str, Any]:
         """Return persisted Watchdog status, active incidents, recent history, and config."""

@@ -606,3 +606,16 @@ This file is the append-only chronological log (`log.md`) defined by the [LLM Wi
   3. **Web UI & Verification ([`DashboardPage.tsx`](../web/frontend/src/pages/DashboardPage.tsx), [`SettingsPage.tsx`](../web/frontend/src/pages/SettingsPage.tsx), [`NetworkPage.tsx`](../web/frontend/src/pages/NetworkPage.tsx), [`tests/test_watchdog.py`](../tests/test_watchdog.py))**:
      - Added Dashboard Watchdog alert banner / active status strip, Settings configuration & incident history table, and per-host Endpoint Agent Watchdog toggle.
      - Verified `ruff`, full `pytest` suite, `tsc --noEmit && vite build`, `docker compose config -q`, and `timberio/vector:0.39.0-alpine validate`.
+
+---
+
+## [2026-12-17] fix | Eliminated Dual Uvicorn Watchdog Execution, Added Incident Dedup, and Pinned Vector API Bind (`fix/watchdog-dedup-and-vector-api`)
+
+- Fixed two production issues uncovered during live browser UI testing on `http://localhost:8080`:
+  1. **Dual Uvicorn Lifespan & Incident Deduplication ([`web/backend/server.py`](../web/backend/server.py), [`web/backend/app.py`](../web/backend/app.py), [`shared/runtime_store/db.py`](../shared/runtime_store/db.py), [`web/backend/watchdog.py`](../web/backend/watchdog.py))**:
+     - Added `lifespan="off"` on the secondary HTTPS Uvicorn listener and an `asyncio.Lock` ref-counted lifespan guard in `create_app()` so `TelemetryWatchdog` starts strictly once.
+     - Added atomic per-`check_key` active incident deduplication in `open_watchdog_incident()` plus `resolve_watchdog_incidents_by_check_key()` self-healing on recovery/cleanup.
+  2. **Vector 0.39.0 API Bind Address ([`docker-compose.yml`](../docker-compose.yml))**:
+     - Added `VECTOR_API_ENABLED=true` and `VECTOR_API_ADDRESS=0.0.0.0:8686` to `services.vector.environment` so container startup binds `0.0.0.0:8686` reliably without SIGHUP reload bind drift.
+  3. **Verification ([`tests/test_watchdog.py`](../tests/test_watchdog.py))**:
+     - Added unit/regression tests for incident deduplication & multi-row recovery self-healing, nested lifespan singleton guard, `lifespan="off"` HTTPS config, and Compose env assertions.
