@@ -12,7 +12,7 @@ tags:
   - autodiscovery
   - anonymization
   - privacy-audit
-timestamp: 2026-12-18T12:10:00Z
+timestamp: 2026-12-18T12:45:00Z
 ---
 
 # XSenseMon Web UI & Zero-Docker-Socket Hot-Reload Control Plane
@@ -41,6 +41,7 @@ The **XSenseMon** Web UI (`web/`) provides a clean, utilitarian control plane in
 4. **Web Server & Dual HTTP/HTTPS Listeners ([`web/backend/server.py`](../../web/backend/server.py))**:
    - Serves FastAPI REST APIs and the compiled Vite + React + TypeScript + Tailwind SPA (`web/frontend/dist/`) on **HTTP `8080`** and optional **HTTPS `8443`** using a persisted self-signed X.509 certificate ([`tls.py`](../../web/backend/tls.py)).
    - Authentication uses `scrypt` password hashes, `HttpOnly` `SameSite=Lax` session cookies (with dynamic `Secure` flag on HTTPS), `admin`/`readonly` RBAC, personal Bearer API keys (`xsm_...`), Origin/Referer CSRF protection, and per-IP login rate limiting.
+   - [`SettingsPage.tsx`](../../web/frontend/src/pages/SettingsPage.tsx) acts as a slim facade (navigation tabs/sidebar, config version status bar, settings save/reset, and shared secret-update modal) delegating each domain tab to dedicated components under `web/frontend/src/components/settings/` ([`types.ts`](../../web/frontend/src/components/settings/types.ts), [`RouterSettingsSection.tsx`](../../web/frontend/src/components/settings/RouterSettingsSection.tsx), [`AiSettingsSection.tsx`](../../web/frontend/src/components/settings/AiSettingsSection.tsx), [`PrivacyAuditSection.tsx`](../../web/frontend/src/components/settings/PrivacyAuditSection.tsx), [`NotificationsSettingsSection.tsx`](../../web/frontend/src/components/settings/NotificationsSettingsSection.tsx), [`DetectionSettingsSection.tsx`](../../web/frontend/src/components/settings/DetectionSettingsSection.tsx), and [`SystemSettingsSection.tsx`](../../web/frontend/src/components/settings/SystemSettingsSection.tsx)).
 
 5. **Portable Encrypted Backup & Restore ([`backup.py`](../../shared/runtime_store/backup.py), [`routers/backup.py`](../../web/backend/routers/backup.py), `EncryptedBackupModals.tsx`)**:
    - **Settings → System** (admin-only) and **BootstrapPage** (disaster recovery when `has_any_user() == False`, locked with `409 Conflict` once bootstrapped and rate-limited) support `.xsb` archives encrypted with `scrypt` (`N=32768`) + `AES-256-GCM` (authenticated header AAD, passphrase `12..256` chars).
