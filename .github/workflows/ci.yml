@@ -67,6 +67,7 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run typecheck
+          npm run test
           npm run build
 
   validate-vector-and-docker:
