@@ -1,0 +1,567 @@
+"""Zero-Token Rule Advisor candidate aggregation across Flows, Endpoint, FRITZ!Box, and AI reports."""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import logging
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from runtime_store import RuntimeStore
+from src.device_identity import normalize_hostname, normalize_mac
+from src.known_endpoint_rules import (
+    KnownEndpointRule,
+    KnownEndpointRulesStore,
+    build_endpoint_rule_suggestions,
+)
+from src.known_flows import (
+    KnownFlowRule,
+    KnownFlowsStore,
+    build_flow_suggestions,
+)
+from src.known_fritzbox_rules import (
+    KnownFritzBoxRule,
+    KnownFritzBoxRulesStore,
+    build_fritzbox_rule_suggestions,
+)
+from src.models import (
+    EndpointAnomalySummary,
+    FritzBoxAnomalySummary,
+    NormalizedLogEvent,
+    OutboundAnomalySummary,
+)
+
+from .client import LokiRangeQueryFn, LokiReadyFn, check_loki_ready, query_loki_range
+from .enrichment import clean_placeholder, enrich_ip_identity, load_leases_by_ip
+
+logger = logging.getLogger("xsensemon.loki_reader")
+
+_BENIGN_ENDPOINT_SUBTYPES = {
+    "agent_heartbeat",
+    "baseline_initialized",
+    "listen_baseline",
+    "listen_loopback",
+}
+
+
+def _compute_flow_broad_warning(rule: KnownFlowRule) -> str:
+    if rule.dst_ip == "*" and rule.dst_host == "*" and rule.dst_mac == "*":
+        return "Broad destination wildcard (*): verify source port and protocol carefully before enabling."
+    if not rule.ports:
+        return "All destination ports (*): verify destination host/IP before enabling."
+    return ""
+
+
+def _suggest_flows_from_loki(
+    loki_url: str,
+    start: datetime,
+    end: datetime,
+    flows_store: KnownFlowsStore,
+    leases_by_ip: dict[str, Any],
+    max_per_type: int,
+    *,
+    query_range_fn: LokiRangeQueryFn = query_loki_range,
+) -> list[dict[str, Any]]:
+    try:
+        streams = query_range_fn(
+            loki_url, '{app="pfsense", security_tier="tier_1_outbound_suspicious"}', start, end, limit=2000
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Rule advisor pfSense query failed: %s", exc)
+        return []
+
+    grouped: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
+    for stream in streams:
+        for ts_ns_str, raw_line in stream.get("values", []):
+            try:
+                parsed = json.loads(raw_line)
+                ts_dt = datetime.fromtimestamp(int(ts_ns_str) / 1e9, tz=UTC)
+            except (json.JSONDecodeError, ValueError, TypeError):
+                continue
+            src_ip = clean_placeholder(str(parsed.get("src_ip") or ""))
+            dst_ip = clean_placeholder(str(parsed.get("dst_ip") or ""))
+            if not src_ip or not dst_ip:
+                continue
+            src_port = str(parsed.get("src_port") or "0")
+            dst_port = str(parsed.get("dst_port") or "0")
+            proto = clean_placeholder(str(parsed.get("proto") or "")) or "unknown"
+            action = clean_placeholder(str(parsed.get("action") or "")) or "block"
+            sub_type = clean_placeholder(str(parsed.get("sub_type") or "")) or "outbound_blocked"
+            iface = clean_placeholder(str(parsed.get("interface") or "")) or "unknown"
+            src_host, src_mac = enrich_ip_identity(
+                src_ip, str(parsed.get("src_host") or ""), str(parsed.get("src_mac") or ""), leases_by_ip
+            )
+            dst_host, dst_mac = enrich_ip_identity(
+                dst_ip, str(parsed.get("dst_host") or ""), str(parsed.get("dst_mac") or ""), leases_by_ip
+            )
+            ev = NormalizedLogEvent(
+                timestamp=ts_dt,
+                security_tier="tier_1_outbound_suspicious",
+                sub_type=sub_type,
+                src_ip=src_ip,
+                dst_ip=dst_ip,
+                src_port=src_port,
+                dst_port=dst_port,
+                proto=proto,
+                action=action,
+                interface=iface,
+                hit_count=max(1, int(parsed.get("hit_count") or 1)),
+                src_host=src_host,
+                src_mac=src_mac,
+                dst_host=dst_host,
+                dst_mac=dst_mac,
+            )
+            if flows_store.match_event(ev) is not None:
+                continue
+
+            key = (sub_type, src_ip, dst_ip, dst_port, proto)
+            rec = grouped.get(key)
+            if rec is None:
+                rec = {
+                    "anomaly": OutboundAnomalySummary(
+                        src_ip=src_ip,
+                        dst_ip=dst_ip,
+                        dst_port=dst_port,
+                        proto=proto,
+                        action=action,
+                        sub_type=sub_type,
+                        total_hits=ev.hit_count,
+                        src_ports=[src_port] if src_port and src_port != "0" else [],
+                        src_host=src_host,
+                        src_mac=src_mac,
+                        dst_host=dst_host,
+                        dst_mac=dst_mac,
+                    ),
+                }
+                grouped[key] = rec
+            else:
+                rec["anomaly"].total_hits += ev.hit_count
+                if src_port and src_port != "0" and src_port not in rec["anomaly"].src_ports:
+                    rec["anomaly"].src_ports.append(src_port)
+
+    anomalies = [entry["anomaly"] for entry in grouped.values()]
+    suggestions = build_flow_suggestions(anomalies, max_suggestions=max_per_type)
+    results: list[dict[str, Any]] = []
+    for s in suggestions:
+        rule = KnownFlowRule(
+            src_ip=s.src_ip,
+            src_host=s.src_host,
+            src_mac=s.src_mac,
+            src_ports=list(s.src_ports),
+            dst_ip=s.dst_ip,
+            dst_host=s.dst_host,
+            dst_mac=s.dst_mac,
+            ports=list(s.ports),
+            proto=s.proto,
+            sub_types=[s.sub_type] if s.sub_type else [],
+            description=s.description,
+        )
+        results.append(
+            {
+                "rule_type": "flow",
+                "rule_id": rule.id,
+                "summary": s.to_compact_expr(),
+                "sub_type": s.sub_type,
+                "total_hits": s.total_hits,
+                "source": "telemetry",
+                "broad_warning": _compute_flow_broad_warning(rule),
+                "rule": rule.to_file_dict(),
+            }
+        )
+    return results
+
+
+def _is_loopback_ip(ip_str: str) -> bool:
+    cleaned = ip_str.strip()
+    if not cleaned:
+        return False
+    if cleaned.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(cleaned).is_loopback
+    except ValueError:
+        return False
+
+
+def _is_alertable_endpoint_event(
+    *,
+    category: str,
+    sub_type: str,
+    severity_hint: str,
+    action: str,
+    persistence_change: str,
+    src_ip: str,
+) -> bool:
+    """Mirror `EndpointCorrelationEngine._evaluate_endpoint_anomalies` alertability rules."""
+    if category == "heartbeat" or sub_type in _BENIGN_ENDPOINT_SUBTYPES:
+        return False
+    if category == "persistence":
+        return persistence_change != "baseline_initialized"
+    if category == "network_socket":
+        if sub_type == "listen_new":
+            return not _is_loopback_ip(src_ip) and severity_hint in {
+                "medium",
+                "high",
+                "critical",
+            }
+        return severity_hint in {"high", "critical"}
+    if category == "auth":
+        return (
+            severity_hint in {"high", "critical"}
+            or any(tag in sub_type for tag in ("user_add", "user_mod", "priv", "sudo_fail", "fail"))
+            or action in {"failed", "deny", "blocked"}
+        )
+    return severity_hint in {"high", "critical"}
+
+
+def _suggest_endpoint_from_loki(
+    loki_url: str,
+    start: datetime,
+    end: datetime,
+    ep_store: KnownEndpointRulesStore,
+    max_per_type: int,
+    *,
+    query_range_fn: LokiRangeQueryFn = query_loki_range,
+) -> list[dict[str, Any]]:
+    try:
+        streams = query_range_fn(loki_url, '{app="endpoint_audit"}', start, end, limit=2000)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Rule advisor endpoint query failed: %s", exc)
+        return []
+
+    grouped: dict[tuple[str, str, str, str, str, str], EndpointAnomalySummary] = {}
+    for stream in streams:
+        labels = stream.get("stream", {})
+        for _ts_ns_str, raw_line in stream.get("values", []):
+            try:
+                parsed = json.loads(raw_line)
+                if not isinstance(parsed, dict):
+                    continue
+            except json.JSONDecodeError:
+                continue
+            category = str(parsed.get("category") or labels.get("category") or "system").lower()
+            sub_type = str(parsed.get("sub_type") or "unknown").lower()
+            severity_hint = str(
+                parsed.get("severity_hint")
+                or parsed.get("severity")
+                or labels.get("severity_hint")
+                or "info"
+            ).strip().lower()
+            action = str(parsed.get("action") or "unknown").strip().lower()
+            persistence_change = str(parsed.get("persistence_change") or "").strip().lower()
+            src_ip = str(parsed.get("src_ip") or "").strip()
+
+            if not _is_alertable_endpoint_event(
+                category=category,
+                sub_type=sub_type,
+                severity_hint=severity_hint,
+                action=action,
+                persistence_change=persistence_change,
+                src_ip=src_ip,
+            ):
+                continue
+
+            host = normalize_hostname(str(parsed.get("host") or labels.get("host") or ""))
+            if not host:
+                continue
+            process_name = str(parsed.get("process_name") or "")
+            binary_path = str(parsed.get("binary_path") or "")
+            persistence_path = str(parsed.get("persistence_path") or "")
+            user = str(parsed.get("user") or "")
+            hits = max(1, int(parsed.get("hit_count") or 1))
+
+            item = EndpointAnomalySummary(
+                host=host,
+                host_os=str(parsed.get("host_os") or "unknown").lower(),
+                category=category,
+                sub_type=sub_type,
+                action=action,
+                total_hits=hits,
+                user=user,
+                process_name=process_name,
+                binary_path=binary_path,
+                persistence_path=persistence_path,
+            )
+            if ep_store.match(item) is not None:
+                continue
+
+            key = (host, category, sub_type, process_name, binary_path, persistence_path)
+            existing = grouped.get(key)
+            if existing is None:
+                grouped[key] = item
+            else:
+                existing.total_hits += hits
+
+    suggestions = build_endpoint_rule_suggestions(list(grouped.values()), max_suggestions=max_per_type)
+    results: list[dict[str, Any]] = []
+    for s in suggestions:
+        rule = KnownEndpointRule(
+            host=s.host,
+            category=s.category,
+            sub_type=s.sub_type,
+            process_name=s.process_name,
+            binary_path=s.binary_path,
+            persistence_path=s.persistence_path,
+            user=s.user,
+            description=s.description,
+        )
+        warning = ""
+        if rule.host == "*" or (
+            rule.process_name == "*" and rule.binary_path == "*" and rule.persistence_path == "*"
+        ):
+            warning = "Broad endpoint selector: add a binary path, process, or persistence path if possible."
+        target = next(
+            (v for v in (s.persistence_path, s.binary_path, s.process_name) if v and v != "*"),
+            "*",
+        )
+        results.append(
+            {
+                "rule_type": "endpoint",
+                "rule_id": rule.id,
+                "summary": f"{s.host}: {s.category}/{s.sub_type} ({target})",
+                "sub_type": s.sub_type,
+                "total_hits": s.total_hits,
+                "source": "telemetry",
+                "broad_warning": warning,
+                "rule": rule.to_file_dict(),
+            }
+        )
+    return results
+
+
+def _suggest_fritzbox_from_loki(
+    loki_url: str,
+    start: datetime,
+    end: datetime,
+    fb_store: KnownFritzBoxRulesStore,
+    max_per_type: int,
+    *,
+    query_range_fn: LokiRangeQueryFn = query_loki_range,
+) -> list[dict[str, Any]]:
+    try:
+        streams = query_range_fn(
+            loki_url, '{app="fritzbox", security_tier!="ai_report"}', start, end, limit=2000
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Rule advisor fritzbox query failed: %s", exc)
+        return []
+
+    grouped: dict[tuple[str, str, str, str, str, int], FritzBoxAnomalySummary] = {}
+    for stream in streams:
+        for ts_ns_str, raw_line in stream.get("values", []):
+            try:
+                parsed = json.loads(raw_line)
+                if not isinstance(parsed, dict) or parsed.get("event_type") == "ai_security_report":
+                    continue
+                ts_dt = datetime.fromtimestamp(int(ts_ns_str) / 1e9, tz=UTC)
+            except (json.JSONDecodeError, ValueError, TypeError):
+                continue
+            category = str(parsed.get("category") or "system").lower()
+            sub_type = str(parsed.get("sub_type") or "unknown").lower()
+            if sub_type == "wan_telemetry" or sub_type.endswith("_baseline"):
+                continue
+
+            src_mac = normalize_mac(str(parsed.get("src_mac") or ""))
+            src_host = normalize_hostname(str(parsed.get("src_host") or ""))
+            src_ip = clean_placeholder(str(parsed.get("src_ip") or ""))
+            dst_ip = clean_placeholder(str(parsed.get("dst_ip") or ""))
+            port = int(parsed.get("port") or 0)
+            proto = clean_placeholder(str(parsed.get("proto") or "")).lower()
+            hits = max(1, int(parsed.get("hit_count") or 1))
+
+            item = FritzBoxAnomalySummary(
+                category=category,
+                sub_type=sub_type,
+                action=str(parsed.get("action") or "unknown"),
+                total_hits=hits,
+                src_ip=src_ip,
+                dst_ip=dst_ip,
+                src_mac=src_mac,
+                src_host=src_host,
+                port=port,
+                proto=proto,
+                mapping_description=str(parsed.get("mapping_description") or ""),
+                first_seen=ts_dt,
+                last_seen=ts_dt,
+            )
+            if fb_store.match(item, ref_time=ts_dt) is not None:
+                continue
+
+            key = (category, sub_type, src_mac or src_host, src_ip, dst_ip, port)
+            existing = grouped.get(key)
+            if existing is None:
+                grouped[key] = item
+            else:
+                existing.total_hits += hits
+                existing.last_seen = ts_dt
+
+    suggestions = build_fritzbox_rule_suggestions(list(grouped.values()), max_suggestions=max_per_type)
+    hit_lookup: dict[tuple[str, str, str], int] = {}
+    for item in grouped.values():
+        ident_k = item.src_mac or item.src_host or item.dst_ip or item.src_ip or item.sub_type
+        hit_lookup[(item.category, item.sub_type, ident_k)] = (
+            hit_lookup.get((item.category, item.sub_type, ident_k), 0) + item.total_hits
+        )
+
+    results: list[dict[str, Any]] = []
+    for s in suggestions:
+        rule = KnownFritzBoxRule(
+            category=s.category,
+            sub_type=s.sub_type,
+            mac=s.mac,
+            hostname=s.hostname,
+            dst_ip=s.dst_ip,
+            ip=s.ip,
+            port=s.port,
+            proto=s.proto,
+            mapping_description=s.mapping_description,
+            description=s.description,
+        )
+        ident = s.hostname if s.hostname != "*" else (s.mac if s.mac != "*" else s.dst_ip)
+        warning = ""
+        if rule.hostname == "*" and rule.mac == "*" and rule.dst_ip == "*" and rule.ip == "*":
+            warning = "Broad FRITZ!Box selector: narrow to a hostname, MAC, port, or UTC time window."
+        ident_k = (
+            s.mac
+            if s.mac != "*"
+            else (
+                s.hostname
+                if s.hostname != "*"
+                else (s.dst_ip if s.dst_ip != "*" else (s.ip if s.ip != "*" else s.sub_type))
+            )
+        )
+        results.append(
+            {
+                "rule_type": "fritzbox",
+                "rule_id": rule.id,
+                "summary": f"{s.category}/{s.sub_type} ({ident})",
+                "sub_type": s.sub_type,
+                "total_hits": hit_lookup.get((s.category, s.sub_type, ident_k), 1),
+                "source": "telemetry",
+                "broad_warning": warning,
+                "rule": rule.to_file_dict(),
+            }
+        )
+    return results
+
+
+def fetch_rule_advisor_suggestions(
+    loki_url: str,
+    config_dir: Path,
+    analyzer_state_dir: Path,
+    raw_settings: dict[str, Any],
+    store: RuntimeStore,
+    *,
+    hours: int = 24,
+    max_per_type: int = 10,
+    ready_fn: LokiReadyFn = check_loki_ready,
+    query_range_fn: LokiRangeQueryFn = query_loki_range,
+) -> dict[str, Any]:
+    """Generate Zero-Token rule candidates across Flows, Endpoint, and FRITZ!Box from Loki + AI reports."""
+    clamped_hours = max(1, min(168, int(hours)))
+    clamped_max = max(1, min(20, int(max_per_type)))
+    now = datetime.now(tz=UTC)
+    start = now - timedelta(hours=clamped_hours)
+
+    raw_inline = str(raw_settings.get("whitelist_flows") or "")
+    inline_exprs = [c.strip() for c in raw_inline.replace("\n", ";").split(";") if c.strip()]
+    flows_store = KnownFlowsStore(
+        file_path=None,
+        inline_expressions=inline_exprs,
+        runtime_store=store,
+    )
+    ep_store = KnownEndpointRulesStore(file_path=None, runtime_store=store)
+    fb_store = KnownFritzBoxRulesStore(file_path=None, runtime_store=store)
+
+    active_ids: set[str] = {r.id for r in flows_store.list_rules(include_disabled=False)}
+    active_ids.update(r.id for r in ep_store.list_rules() if r.enabled)
+    active_ids.update(r.id for r in fb_store.list_rules() if r.enabled)
+
+    leases_by_ip = load_leases_by_ip(analyzer_state_dir, store)
+
+    loki_ready = ready_fn(loki_url)
+    flow_candidates: list[dict[str, Any]] = []
+    ep_candidates: list[dict[str, Any]] = []
+    fb_candidates: list[dict[str, Any]] = []
+
+    if loki_ready:
+        flow_candidates = _suggest_flows_from_loki(
+            loki_url,
+            start,
+            now,
+            flows_store,
+            leases_by_ip,
+            clamped_max,
+            query_range_fn=query_range_fn,
+        )
+        ep_candidates = _suggest_endpoint_from_loki(
+            loki_url,
+            start,
+            now,
+            ep_store,
+            clamped_max,
+            query_range_fn=query_range_fn,
+        )
+        fb_candidates = _suggest_fritzbox_from_loki(
+            loki_url,
+            start,
+            now,
+            fb_store,
+            clamped_max,
+            query_range_fn=query_range_fn,
+        )
+
+    # Merge recent AI report suggestions not yet suppressed or discovered above
+    by_type_map: dict[str, dict[str, dict[str, Any]]] = {
+        "flow": {c["rule_id"]: c for c in flow_candidates if c["rule_id"] not in active_ids},
+        "endpoint": {c["rule_id"]: c for c in ep_candidates if c["rule_id"] not in active_ids},
+        "fritzbox": {c["rule_id"]: c for c in fb_candidates if c["rule_id"] not in active_ids},
+    }
+
+    for rep in store.list_ai_reports(limit=30):
+        try:
+            rep_dt = datetime.fromisoformat(str(rep["created_at"]))
+            if rep_dt.tzinfo is None:
+                rep_dt = rep_dt.replace(tzinfo=UTC)
+            if rep_dt < start:
+                continue
+        except (ValueError, TypeError):
+            pass
+
+        for sug in rep.get("suggested_rules") or []:
+            if not isinstance(sug, dict):
+                continue
+            rtype = str(sug.get("rule_type") or "")
+            rid = str(sug.get("rule_id") or "")
+            if rtype not in by_type_map or not rid or rid in active_ids or rid in by_type_map[rtype]:
+                continue
+            rule_dict = dict(sug.get("rule") or {})
+            broad_warning = ""
+            if rtype == "flow" and (
+                rule_dict.get("dst_ip", "*") == "*" and rule_dict.get("dst_host", "*") == "*"
+            ):
+                broad_warning = "Broad destination wildcard (*): verify source port before enabling."
+            by_type_map[rtype][rid] = {
+                "rule_type": rtype,
+                "rule_id": rid,
+                "summary": str(sug.get("summary") or rid),
+                "sub_type": str(sug.get("sub_type") or ""),
+                "total_hits": int(sug.get("total_hits") or 1),
+                "source": "ai_report",
+                "broad_warning": broad_warning,
+                "rule": rule_dict,
+            }
+
+    def _top_sorted(items: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+        return sorted(items.values(), key=lambda x: x["total_hits"], reverse=True)[:clamped_max]
+
+    return {
+        "loki_ready": loki_ready,
+        "hours": clamped_hours,
+        "router_source": str(raw_settings.get("router_source") or "pfsense"),
+        "flows": _top_sorted(by_type_map["flow"]),
+        "endpoint_rules": _top_sorted(by_type_map["endpoint"]),
+        "fritzbox_rules": _top_sorted(by_type_map["fritzbox"]),
+    }
