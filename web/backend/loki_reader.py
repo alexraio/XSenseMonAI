@@ -2,22 +2,18 @@
 
 from __future__ import annotations
 
-import concurrent.futures
 import hashlib
 import ipaddress
 import json
 import logging
 import re
 import socket
-import threading
-import time
 from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-import httpx
 from runtime_store import RuntimeStore
 from src.device_identity import (
     DeviceIdentityStore,
@@ -47,6 +43,23 @@ from src.models import (
     OutboundAnomalySummary,
 )
 from src.network_context import lookup_mac_vendor, parse_interface_context
+
+from .loki.client import check_loki_ready, query_loki_range
+from .loki.enrichment import (
+    clean_placeholder as _clean_placeholder,
+)
+from .loki.enrichment import (
+    clear_ptr_cache as clear_ptr_cache,
+)
+from .loki.enrichment import (
+    enrich_ip_identity as _enrich_ip_identity,
+)
+from .loki.enrichment import (
+    load_leases_by_ip as _load_leases_by_ip,
+)
+from .loki.enrichment import (
+    resolve_ptr_batch as _resolve_ptr_batch,
+)
 
 logger = logging.getLogger("xsensemon.loki_reader")
 
@@ -127,16 +140,6 @@ def _guess_slash24(ip_str: str) -> str:
     return ""
 
 
-def check_loki_ready(loki_url: str, timeout: float = 3.0) -> bool:
-    """Return True when Loki `/ready` responds HTTP 200."""
-    try:
-        with httpx.Client(timeout=timeout) as client:
-            resp = client.get(f"{loki_url.rstrip('/')}/ready")
-            return resp.status_code == 200
-    except httpx.HTTPError:
-        return False
-
-
 def _query_loki_range(
     loki_url: str,
     query: str,
@@ -145,18 +148,7 @@ def _query_loki_range(
     limit: int = 2000,
     timeout: float = 10.0,
 ) -> list[dict[str, Any]]:
-    params = {
-        "query": query,
-        "start": str(int(start.timestamp() * 1e9)),
-        "end": str(int(end.timestamp() * 1e9)),
-        "limit": limit,
-        "direction": "backward",
-    }
-    with httpx.Client(timeout=timeout) as client:
-        resp = client.get(f"{loki_url.rstrip('/')}/loki/api/v1/query_range", params=params)
-        resp.raise_for_status()
-        data = resp.json()
-    return list(data.get("data", {}).get("result", []))
+    return query_loki_range(loki_url, query, start, end, limit=limit, timeout=timeout)
 
 
 def fetch_dashboard_overview(
@@ -753,72 +745,6 @@ def fetch_endpoint_agents(loki_url: str, *, hours: int = 168) -> dict[str, Any]:
     }
 
 
-_PTR_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
-    max_workers=8, thread_name_prefix="xsm-ptr"
-)
-_PTR_CACHE: dict[str, tuple[float, str]] = {}
-_PTR_CACHE_LOCK = threading.Lock()
-_PTR_POSITIVE_TTL_SECONDS = 1800.0
-_PTR_NEGATIVE_TTL_SECONDS = 300.0
-
-
-def clear_ptr_cache() -> None:
-    """Clear the in-memory reverse DNS cache (used in tests)."""
-    with _PTR_CACHE_LOCK:
-        _PTR_CACHE.clear()
-
-
-def _lookup_single_ptr(ip: str) -> str:
-    """Resolve PTR record for `ip` and store result in TTL cache."""
-    now_m = time.monotonic()
-    try:
-        fqdn, _, _ = socket.gethostbyaddr(ip)
-        host = normalize_hostname(fqdn)
-    except (OSError, ValueError):
-        host = ""
-
-    ttl = _PTR_POSITIVE_TTL_SECONDS if host else _PTR_NEGATIVE_TTL_SECONDS
-    with _PTR_CACHE_LOCK:
-        _PTR_CACHE[ip] = (now_m + ttl, host)
-    return host
-
-
-def _resolve_ptr_batch(ips: list[str], *, wait_timeout: float = 0.5) -> dict[str, str]:
-    """Resolve up to 32 private IPs concurrently with strict deadline and TTL caching."""
-    results: dict[str, str] = {}
-    to_query: list[str] = []
-    now_m = time.monotonic()
-
-    with _PTR_CACHE_LOCK:
-        for ip in dict.fromkeys(ips):
-            if not is_private_ip(ip):
-                continue
-            cached = _PTR_CACHE.get(ip)
-            if cached is not None and cached[0] > now_m:
-                if cached[1]:
-                    results[ip] = cached[1]
-            elif len(to_query) < 32:
-                to_query.append(ip)
-
-    if not to_query:
-        return results
-
-    futures = {
-        _PTR_EXECUTOR.submit(_lookup_single_ptr, ip): ip
-        for ip in to_query
-    }
-    done, _ = concurrent.futures.wait(futures.keys(), timeout=wait_timeout)
-    for fut in done:
-        ip = futures[fut]
-        try:
-            host = fut.result()
-        except Exception:  # noqa: BLE001
-            host = ""
-        if host:
-            results[ip] = host
-    return results
-
-
 def fetch_discovered_devices(
     loki_url: str,
     analyzer_state_dir: Path,
@@ -1110,11 +1036,6 @@ def _strip_syslog_header(raw_log: str) -> str:
     return re.sub(r"^<\d{1,3}>", "", text).strip()
 
 
-def _clean_placeholder(val: str) -> str:
-    cleaned = val.strip()
-    return "" if cleaned.lower() in {"unknown", "none", "-"} else cleaned
-
-
 def _format_pfsense_explorer_summary(
     *,
     tier_or_cat: str,
@@ -1209,15 +1130,7 @@ def query_event_explorer(
             "error": str(exc),
         }
 
-    leases_by_ip: dict[str, Any] = {}
-    if store is not None and store.get_state_blob("dhcp_leases") is not None:
-        id_store = DeviceIdentityStore(runtime_store=store, enable_ptr_fallback=False)
-        leases_by_ip = {lease.ip: lease for lease in id_store.list_leases()}
-    elif analyzer_state_dir is not None:
-        leases_path = analyzer_state_dir / "dhcp_leases.json"
-        if leases_path.is_file():
-            id_store = DeviceIdentityStore(file_path=leases_path, enable_ptr_fallback=False)
-            leases_by_ip = {lease.ip: lease for lease in id_store.list_leases()}
+    leases_by_ip = _load_leases_by_ip(analyzer_state_dir, store)
 
     events: list[dict[str, Any]] = []
     for stream in streams:
@@ -1381,30 +1294,6 @@ def query_event_explorer(
         "total": len(limited),
         "events": limited,
     }
-
-
-def _enrich_ip_identity(
-    ip_str: str,
-    host: str,
-    mac: str,
-    leases_by_ip: dict[str, Any],
-) -> tuple[str, str]:
-    clean_ip = _clean_placeholder(ip_str)
-    resolved_host = _clean_placeholder(host)
-    resolved_mac = normalize_mac(mac)
-    if clean_ip and clean_ip in leases_by_ip:
-        lease = leases_by_ip[clean_ip]
-        if not resolved_host and lease.hostname:
-            resolved_host = lease.hostname
-        if not resolved_mac and lease.mac:
-            resolved_mac = lease.mac
-    if not resolved_host and clean_ip:
-        now_m = time.monotonic()
-        with _PTR_CACHE_LOCK:
-            cached = _PTR_CACHE.get(clean_ip)
-            if cached is not None and cached[0] > now_m and cached[1]:
-                resolved_host = cached[1]
-    return resolved_host, resolved_mac
 
 
 def _compute_flow_broad_warning(rule: KnownFlowRule) -> str:
@@ -1827,14 +1716,7 @@ def fetch_rule_advisor_suggestions(
     active_ids.update(r.id for r in ep_store.list_rules() if r.enabled)
     active_ids.update(r.id for r in fb_store.list_rules() if r.enabled)
 
-    leases_path = analyzer_state_dir / "dhcp_leases.json"
-    leases_by_ip: dict[str, Any] = {}
-    if store.get_state_blob("dhcp_leases") is not None:
-        id_store = DeviceIdentityStore(runtime_store=store, enable_ptr_fallback=False)
-        leases_by_ip = {lease.ip: lease for lease in id_store.list_leases()}
-    elif leases_path.is_file():
-        id_store = DeviceIdentityStore(file_path=leases_path, enable_ptr_fallback=False)
-        leases_by_ip = {lease.ip: lease for lease in id_store.list_leases()}
+    leases_by_ip = _load_leases_by_ip(analyzer_state_dir, store)
 
     loki_ready = check_loki_ready(loki_url)
     flow_candidates: list[dict[str, Any]] = []

@@ -13,27 +13,37 @@ import json
 import logging
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-import httpx
 from runtime_store import RuntimeStore
-from src.geoip import resolve_geoip_batch as _analyzer_resolve_geoip_batch
 from src.known_endpoint_rules import KnownEndpointRulesStore
 from src.known_flows import KnownFlowsStore
 from src.known_fritzbox_rules import KnownFritzBoxRulesStore
 from src.network_context import (
-    InterfaceRole,
     format_rule_tracker,
     is_ip_outside_subnet,
     lookup_mac_vendor,
     parse_interface_context,
 )
 
-from .loki_reader import (
-    _resolve_ptr_batch,
+from .loki.client import (
+    LokiQueryError,
     check_loki_ready,
+    query_loki_records,
+    query_loki_records_paginated,
+)
+from .loki.enrichment import (
+    apply_ptr_to_identities,
+    build_dhcp_identities,
+    format_identity_label,
+    parse_gateway_set,
+    resolve_geoip_batch,
+    resolve_ptr_batch,
+    role_tuple,
+)
+from .loki_reader import (
     fetch_discovered_devices,
     fetch_endpoint_agents,
 )
@@ -41,10 +51,6 @@ from .loki_reader import (
 logger = logging.getLogger("xsensemon.chat_tools")
 
 MAX_TOOL_OUTPUT_CHARS = 12_000
-
-
-class LokiQueryError(RuntimeError):
-    """Raised when Loki cannot be reached or returns an invalid response."""
 
 
 @dataclass(slots=True)
@@ -76,89 +82,8 @@ class ToolDefinition:
 
 
 # ---------------------------------------------------------------------------
-# Helpers migrated & adapted from hermes_skill/query_pfsense_loki.py
+# Loki query facades (delegated to backend.loki)
 # ---------------------------------------------------------------------------
-
-
-def resolve_geoip_batch(ips: list[str], timeout: float = 5.0) -> dict[str, dict[str, str]]:
-    """Resolve Country, City, ISP, and ASN dicts for a list of IP strings."""
-    info_map = _analyzer_resolve_geoip_batch(ips, timeout=timeout)
-    return {
-        ip: {
-            "country": info.country,
-            "country_code": info.country_code,
-            "city": info.city,
-            "isp": info.isp,
-            "asn": info.asn,
-        }
-        for ip, info in info_map.items()
-    }
-
-
-def _parse_gateway_set(raw: str | None) -> set[str]:
-    if not raw:
-        return set()
-    return {item.strip() for item in raw.replace(";", ",").split(",") if item.strip()}
-
-
-def _build_dhcp_identities(records: list[dict[str, Any]]) -> dict[str, tuple[str, str, str]]:
-    """Map src_ip -> (hostname, mac, mac_vendor) from tier_0_dhcp_identity Loki records."""
-    identities: dict[str, tuple[str, str, str]] = {}
-    for rec in records:
-        ip = str(rec.get("src_ip") or "").strip()
-        if not ip or ip == "unknown":
-            continue
-        hostname = str(rec.get("client_hostname") or "").strip()
-        mac = str(rec.get("client_mac") or "").strip().lower()
-        vendor = lookup_mac_vendor(mac) if mac else ""
-        if hostname or mac:
-            identities[ip] = (hostname, mac, vendor)
-    return identities
-
-
-def _apply_ptr_to_identities(
-    identities: dict[str, tuple[str, str, str]],
-    candidate_ips: list[str],
-    *,
-    resolve_ptr: bool,
-) -> None:
-    if not resolve_ptr:
-        return
-    missing_ips = [
-        ip
-        for ip in dict.fromkeys(candidate_ips)
-        if ip and ip != "unknown" and not (identities.get(ip) and identities[ip][0])
-    ]
-    if not missing_ips:
-        return
-    ptr_map = _resolve_ptr_batch(missing_ips[:32], wait_timeout=0.8)
-    for ip, hostname in ptr_map.items():
-        if not hostname:
-            continue
-        existing = identities.get(ip)
-        if existing:
-            identities[ip] = (hostname, existing[1], existing[2])
-        else:
-            identities[ip] = (hostname, "", "")
-
-
-def _format_identity_label(identity: tuple[str, str, str] | None) -> str:
-    if not identity:
-        return ""
-    host_v, mac_v, vendor_v = identity
-    mac_part = f"{mac_v} · {vendor_v}" if (mac_v and vendor_v) else mac_v
-    if host_v and mac_part:
-        return f"{host_v} | {mac_part}"
-    return host_v or mac_part
-
-
-def _role_tuple(
-    roles: dict[str, InterfaceRole], iface: str
-) -> tuple[str, InterfaceRole | None]:
-    role = roles.get(iface)
-    if role is None:
-        return iface, None
-    return role.display_label(), role
 
 
 def query_loki(
@@ -171,50 +96,14 @@ def query_loki(
     end_ns: int | None = None,
 ) -> list[dict[str, Any]]:
     """Execute a LogQL query_range request against Loki."""
-    if start_ns is None or end_ns is None:
-        end_dt = datetime.now(tz=UTC)
-        start_dt = end_dt - timedelta(hours=max(1, hours))
-        eff_start_ns = int(start_dt.timestamp() * 1e9)
-        eff_end_ns = int(end_dt.timestamp() * 1e9)
-    else:
-        eff_start_ns = start_ns
-        eff_end_ns = end_ns
-
-    params = {
-        "query": logql,
-        "start": str(eff_start_ns),
-        "end": str(eff_end_ns),
-        "limit": str(limit),
-        "direction": "backward",
-    }
-    url = f"{loki_url.rstrip('/')}/loki/api/v1/query_range"
-
-    try:
-        with httpx.Client(timeout=15.0) as client:
-            resp = client.get(url, params=params, headers={"Accept": "application/json"})
-            resp.raise_for_status()
-            payload = resp.json()
-    except (httpx.HTTPError, ValueError) as exc:
-        raise LokiQueryError(f"Failed to query Loki at {loki_url}: {exc}") from exc
-
-    records: list[dict[str, Any]] = []
-    for stream in payload.get("data", {}).get("result", []):
-        labels = stream.get("stream", {})
-        for ts_ns, raw_line in stream.get("values", []):
-            try:
-                entry = json.loads(raw_line)
-                if not isinstance(entry, dict):
-                    entry = {"raw_log": str(raw_line)}
-            except (json.JSONDecodeError, TypeError):
-                entry = {"raw_log": str(raw_line)}
-
-            entry["_timestamp_utc"] = datetime.fromtimestamp(
-                int(ts_ns) / 1e9, tz=UTC
-            ).isoformat()
-            entry.setdefault("security_tier", labels.get("security_tier", "unknown"))
-            records.append(entry)
-
-    return records
+    return query_loki_records(
+        loki_url,
+        logql,
+        hours=hours,
+        limit=limit,
+        start_ns=start_ns,
+        end_ns=end_ns,
+    )
 
 
 def query_loki_paginated(
@@ -226,57 +115,14 @@ def query_loki_paginated(
     max_pages: int = 10,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Fetch records across multiple backward pages when a single Loki query hits `page_limit`."""
-    all_records: list[dict[str, Any]] = []
-    first_page = query_loki(loki_url, logql, hours=hours, limit=page_limit)
-    all_records.extend(first_page)
-
-    if len(first_page) < page_limit or max_pages <= 1:
-        return all_records, len(first_page) >= page_limit and max_pages <= 1
-
-    end_dt = datetime.now(tz=UTC)
-    window_start_ns = int((end_dt - timedelta(hours=max(1, hours))).timestamp() * 1e9)
-
-    def _oldest_ts_ns(page: list[dict[str, Any]]) -> int | None:
-        ts_ns_vals: list[int] = []
-        for item in page:
-            ts_str = item.get("_timestamp_utc")
-            if not ts_str:
-                continue
-            try:
-                ts_ns_vals.append(int(datetime.fromisoformat(str(ts_str)).timestamp() * 1e9))
-            except ValueError:
-                continue
-        return min(ts_ns_vals) if ts_ns_vals else None
-
-    prev_end_ns = int(end_dt.timestamp() * 1e9)
-    last_page = first_page
-    pages_fetched = 1
-
-    while pages_fetched < max_pages and len(last_page) >= page_limit:
-        oldest_ns = _oldest_ts_ns(last_page)
-        if oldest_ns is None:
-            return all_records, True
-        next_end_ns = min(oldest_ns - 1, prev_end_ns - 1)
-        if next_end_ns <= window_start_ns:
-            return all_records, False
-
-        page = query_loki(
-            loki_url,
-            logql,
-            hours=hours,
-            limit=page_limit,
-            start_ns=window_start_ns,
-            end_ns=next_end_ns,
-        )
-        if not page:
-            return all_records, False
-        all_records.extend(page)
-        prev_end_ns = next_end_ns
-        last_page = page
-        pages_fetched += 1
-
-    hit_cap = len(last_page) >= page_limit and pages_fetched >= max_pages
-    return all_records, hit_cap
+    return query_loki_records_paginated(
+        loki_url,
+        logql,
+        hours=hours,
+        page_limit=page_limit,
+        max_pages=max_pages,
+        query_fn=query_loki,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -293,7 +139,7 @@ def build_pfsense_summary(
 ) -> dict[str, Any]:
     """Produce a per-tier pfSense security summary with paginated Tier 3 and GeoIP/ASN."""
     roles = parse_interface_context(str(ctx.raw_settings.get("pfsense_interface_context") or ""))
-    gateways = _parse_gateway_set(str(ctx.raw_settings.get("pfsense_gateway_ips") or ""))
+    gateways = parse_gateway_set(str(ctx.raw_settings.get("pfsense_gateway_ips") or ""))
     resolve_ptr = bool(ctx.raw_settings.get("enable_ptr_fallback", True))
     enrich_geoip = include_geoip and bool(ctx.raw_settings.get("enable_geoip", True))
 
@@ -320,8 +166,8 @@ def build_pfsense_summary(
         max_pages=max(1, min(max_tier3_pages, 10)),
     )
 
-    dhcp_identities = _build_dhcp_identities(dhcp_records)
-    _apply_ptr_to_identities(
+    dhcp_identities = build_dhcp_identities(dhcp_records)
+    apply_ptr_to_identities(
         dhcp_identities,
         [str(r.get("src_ip") or "") for r in tier1_records],
         resolve_ptr=resolve_ptr,
@@ -345,9 +191,9 @@ def build_pfsense_summary(
         bucket = tier1_groups.get(key)
         if bucket is None:
             ident = dhcp_identities.get(src_ip)
-            id_label = _format_identity_label(ident)
+            id_label = format_identity_label(ident)
             src_label = f"{src_ip} ({id_label})" if id_label else src_ip
-            iface_label, expected_role = _role_tuple(roles, iface)
+            iface_label, expected_role = role_tuple(roles, iface)
             outside_subnet = direction == "in" and is_ip_outside_subnet(src_ip, expected_role)
             dst_is_gw = dst_ip in gateways or (bool(fw_host) and dst_ip == fw_host)
 
@@ -479,7 +325,7 @@ def build_inspect_ip(
         raise ValueError(f"Invalid IP address: '{ip}'") from exc
 
     roles = parse_interface_context(str(ctx.raw_settings.get("pfsense_interface_context") or ""))
-    gateways = _parse_gateway_set(str(ctx.raw_settings.get("pfsense_gateway_ips") or ""))
+    gateways = parse_gateway_set(str(ctx.raw_settings.get("pfsense_gateway_ips") or ""))
     resolve_ptr = bool(ctx.raw_settings.get("enable_ptr_fallback", True))
     enrich_geoip = include_geoip and bool(ctx.raw_settings.get("enable_geoip", True))
 
@@ -581,7 +427,7 @@ def build_inspect_ip(
             )
 
     if not known_hostname and resolve_ptr:
-        known_hostname = _resolve_ptr_batch([safe_ip], wait_timeout=0.5).get(safe_ip, "")
+        known_hostname = resolve_ptr_batch([safe_ip], wait_timeout=0.5).get(safe_ip, "")
 
     return {
         "inspected_ip": safe_ip,
@@ -608,18 +454,18 @@ def build_inspect_ip(
 def build_outbound_anomalies(ctx: ChatToolContext, *, hours: int = 24) -> dict[str, Any]:
     """List and group Tier 1 suspicious outbound and internal lateral movement events."""
     roles = parse_interface_context(str(ctx.raw_settings.get("pfsense_interface_context") or ""))
-    gateways = _parse_gateway_set(str(ctx.raw_settings.get("pfsense_gateway_ips") or ""))
+    gateways = parse_gateway_set(str(ctx.raw_settings.get("pfsense_gateway_ips") or ""))
     resolve_ptr = bool(ctx.raw_settings.get("enable_ptr_fallback", True))
 
     dhcp_records = query_loki(
         ctx.loki_url, '{app="pfsense", security_tier="tier_0_dhcp_identity"}', hours=hours, limit=1000
     )
-    dhcp_identities = _build_dhcp_identities(dhcp_records)
+    dhcp_identities = build_dhcp_identities(dhcp_records)
 
     records = query_loki(
         ctx.loki_url, '{app="pfsense", security_tier="tier_1_outbound_suspicious"}', hours=hours, limit=2000
     )
-    _apply_ptr_to_identities(
+    apply_ptr_to_identities(
         dhcp_identities,
         [str(r.get("src_ip") or "") for r in records],
         resolve_ptr=resolve_ptr,
@@ -645,10 +491,10 @@ def build_outbound_anomalies(ctx: ChatToolContext, *, hours: int = 24) -> dict[s
         bucket = grouped.get(key)
         if bucket is None:
             ident = dhcp_identities.get(src_ip)
-            iface_label, expected_role = _role_tuple(roles, iface)
+            iface_label, expected_role = role_tuple(roles, iface)
             bucket = {
                 "src_ip": src_ip,
-                "src_identity": _format_identity_label(ident),
+                "src_identity": format_identity_label(ident),
                 "src_mac_vendor": ident[2] if ident else "",
                 "src_ports": [],
                 "dst_ip": dst_ip,
