@@ -116,16 +116,11 @@ def create_encrypted_backup(
         tmp_dir = Path(tmp_dir_str)
         snapshot_path = tmp_dir / "xsensemon.db"
 
-        with store._lock:  # noqa: SLF001
+        with store.exclusive_lock():
             raw_settings = store.get_raw_settings()
             cfg_ver = store.get_config_version()
             rules_ver = store.get_rules_version()
-            with store._connect() as src_conn:  # noqa: SLF001
-                dst_conn = sqlite3.connect(snapshot_path)
-                try:
-                    src_conn.backup(dst_conn)
-                finally:
-                    dst_conn.close()
+            store.snapshot_to_file(snapshot_path)
 
         secrets_map = {
             spec.key: str(raw_settings.get(spec.key) or "")
@@ -381,7 +376,7 @@ def restore_encrypted_backup(
             archive_bytes, passphrase, tmp_dir
         )
 
-        with store._lock:  # noqa: SLF001
+        with store.exclusive_lock():
             current_cfg_ver = store.get_config_version()
             current_rules_ver = store.get_rules_version()
 
@@ -436,12 +431,7 @@ def restore_encrypted_backup(
             safety_path = store.db_path.parent / "pre_restore_backup.db"
             safety_tmp = store.db_path.parent / f".pre_restore_backup.tmp.{os.getpid()}"
             try:
-                with store._connect() as live_conn:  # noqa: SLF001
-                    safety_conn = sqlite3.connect(safety_tmp)
-                    try:
-                        live_conn.backup(safety_conn)
-                    finally:
-                        safety_conn.close()
+                store.snapshot_to_file(safety_tmp)
                 with contextlib.suppress(OSError):
                     os.chmod(safety_tmp, 0o600)
                 safety_tmp.replace(safety_path)
@@ -449,21 +439,7 @@ def restore_encrypted_backup(
                 safety_tmp.unlink(missing_ok=True)
                 raise
 
-            src_conn = sqlite3.connect(f"file:{staged_db_path}?mode=ro", uri=True)
-            dst_conn = sqlite3.connect(
-                store.db_path,
-                timeout=10.0,
-                isolation_level=None,
-                check_same_thread=False,
-            )
-            try:
-                dst_conn.execute("PRAGMA busy_timeout=5000")
-                src_conn.backup(dst_conn)
-            finally:
-                src_conn.close()
-                dst_conn.close()
-
-            store._init_schema()  # noqa: SLF001
+            store.restore_from_file(staged_db_path)
             store.record_audit_event(
                 actor=actor,
                 action="system.backup_restored",

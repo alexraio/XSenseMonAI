@@ -192,3 +192,12 @@ This file is the rolling chronological log (`log.md`) defined by the [LLM Wiki P
   3. **Frontend Vitest & Characterization Tests ([`vitest.config.ts`](../web/frontend/vitest.config.ts), [`src/test/setup.ts`](../web/frontend/src/test/setup.ts), [`src/__tests__/`](../web/frontend/src/__tests__/api.test.ts))**:
      - Added Vitest + `jsdom` + `@testing-library/react` + `@testing-library/jest-dom` + `@testing-library/user-event` and wired `npm run test` into CI.
      - Added characterization tests for [`api.ts`](../web/frontend/src/lib/api.ts), [`SettingsPage.tsx`](../web/frontend/src/pages/SettingsPage.tsx), and [`WizardPage.tsx`](../web/frontend/src/pages/WizardPage.tsx).
+
+---
+
+## [2026-12-18] refactor | Split RuntimeStore Monolith into Domain Repositories (`refactor/runtime-store-repositories`)
+
+- Executed Branch 2 of the stabilization roadmap in `codebase-stabilize-and-refactor` Mode B with zero feature, schema, internal API, or `.xsb` backup format changes:
+  1. **Public Lock & Backup Helpers ([`shared/runtime_store/db.py`](../shared/runtime_store/db.py), [`shared/runtime_store/backup.py`](../shared/runtime_store/backup.py))**: Added `connect()`, `exclusive_lock()`, `transaction()`, `snapshot_to_file()`, and `restore_from_file()` on `RuntimeStore`, eliminating all 5 `# noqa: SLF001` private-attribute accesses from `backup.py`.
+  2. **Cohesive Domain Repositories ([`shared/runtime_store/repos/`](../shared/runtime_store/repos/__init__.py))**: Reduced `db.py` from 2,207 LOC to 946 LOC by extracting [`base.py`](../shared/runtime_store/repos/base.py) (`SQLiteStoreBackend` + `utc_now_iso`), [`auth_repo.py`](../shared/runtime_store/repos/auth_repo.py), [`reports_repo.py`](../shared/runtime_store/repos/reports_repo.py), [`chat_privacy_repo.py`](../shared/runtime_store/repos/chat_privacy_repo.py), [`state_rules_repo.py`](../shared/runtime_store/repos/state_rules_repo.py), [`watchdog_repo.py`](../shared/runtime_store/repos/watchdog_repo.py), and [`legacy_migration.py`](../shared/runtime_store/repos/legacy_migration.py).
+  3. **Facade Compatibility & Verification**: Preserved `RuntimeStore` as a 100% backwards-compatible facade (including `WorkerRuntimeStoreProtocol` signature parity). Updated [`wiki/components/web-ui-and-hot-reload.md`](components/web-ui-and-hot-reload.md) and verified `uv run ruff check .`, `uv run pyright`, and `uv run pytest -q` (`163 passed`).

@@ -12,7 +12,7 @@ tags:
   - autodiscovery
   - anonymization
   - privacy-audit
-timestamp: 2026-12-17T18:10:00Z
+timestamp: 2026-12-18T12:10:00Z
 ---
 
 # XSenseMon Web UI & Zero-Docker-Socket Hot-Reload Control Plane
@@ -21,8 +21,9 @@ The **XSenseMon** Web UI (`web/`) provides a clean, utilitarian control plane in
 
 ## Architecture & Hot-Reload Flow
 
-1. **Single-Writer Encrypted SQLite Runtime Store ([`shared/runtime_store/`](../../shared/runtime_store/db.py), [`internal_app.py`](../../web/backend/internal_app.py), [`client.py`](../../shared/runtime_store/client.py))**:
+1. **Single-Writer Encrypted SQLite Runtime Store ([`db.py`](../../shared/runtime_store/db.py), [`repos/`](../../shared/runtime_store/repos/__init__.py), [`internal_app.py`](../../web/backend/internal_app.py), [`client.py`](../../shared/runtime_store/client.py))**:
    - `web` is the sole owner of `/app/data/xsensemon.db` (SQLite WAL) and `/app/data/.secret.key`, exposing an internal-only FastAPI app on Docker-internal port `8081` (never published to the host) authenticated fail-closed via an auto-generated Bearer token on the `internal_auth` volume (RW on `web`, RO only on `analyzer` and `fritzbox-collector`, optional `INTERNAL_API_TOKEN` env override).
+   - `RuntimeStore` (`shared/runtime_store/db.py`) manages SQLite/WAL connections, `RLock` transactions, schema/migrations, settings CRUD, and public backup snapshot/restore helpers (`exclusive_lock`, `snapshot_to_file`, `restore_from_file`), while acting as a backwards-compatible `WorkerRuntimeStoreProtocol` facade delegating domain persistence to cohesive repositories under `shared/runtime_store/repos/` ([`auth_repo.py`](../../shared/runtime_store/repos/auth_repo.py), [`reports_repo.py`](../../shared/runtime_store/repos/reports_repo.py), [`chat_privacy_repo.py`](../../shared/runtime_store/repos/chat_privacy_repo.py), [`state_rules_repo.py`](../../shared/runtime_store/repos/state_rules_repo.py), [`watchdog_repo.py`](../../shared/runtime_store/repos/watchdog_repo.py), and [`legacy_migration.py`](../../shared/runtime_store/repos/legacy_migration.py)).
    - `xsensemon.db` consolidates settings, users/sessions, reports, chat history, privacy audits, machine runtime state blobs (`runtime_state_blobs`: `dhcp_leases`, `scheduler_state`, `dedup_cache`, `fritzbox_collector_state`), and suppression rules (`suppression_rules` + monotonic `rules_version`).
    - On startup, `RuntimeStore.migrate_legacy_json_state()` performs an idempotent one-shot import from legacy `analyzer_state` / `fritzbox_state` volumes and renames migrated `config/known_*.json` files to `*.json.migrated`.
    - Secrets (`ANTHROPIC_API_KEY`, `LLM_API_KEY`, `TELEGRAM_BOT_TOKEN`, `SMTP_PASSWORD`, `FRITZBOX_PASSWORD`, `ENDPOINT_INGEST_TOKEN`, `FRITZBOX_INGEST_TOKEN`) are encrypted at rest using Fernet (`SecretBox` with `0600` `/app/data/.secret.key`) and masked in all API responses.
