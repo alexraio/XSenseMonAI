@@ -12,6 +12,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -111,7 +112,8 @@ class RuntimeStore:
         self._init_schema()
 
     @contextmanager
-    def _connect(self):
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        """Open a configured SQLite connection with WAL timeouts and foreign keys enabled."""
         conn = sqlite3.connect(
             self.db_path,
             timeout=10.0,
@@ -125,6 +127,58 @@ class RuntimeStore:
             yield conn
         finally:
             conn.close()
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        with self.connect() as conn:
+            yield conn
+
+    @contextmanager
+    def exclusive_lock(self) -> Iterator[None]:
+        """Acquire the store's re-entrant write lock across multi-step operations."""
+        with self._lock:
+            yield
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """Acquire `exclusive_lock` and run an atomic `BEGIN IMMEDIATE` transaction."""
+        with self._lock, self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+                if conn.in_transaction:
+                    conn.execute("COMMIT")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+
+    def snapshot_to_file(self, destination_path: Path) -> None:
+        """Write a consistent online SQLite backup snapshot of the store to `destination_path`."""
+        with self._lock, self.connect() as src_conn:
+            dst_conn = sqlite3.connect(destination_path)
+            try:
+                src_conn.backup(dst_conn)
+            finally:
+                dst_conn.close()
+
+    def restore_from_file(self, source_path: Path) -> None:
+        """Atomically replace the live SQLite database from `source_path` and ensure schema."""
+        with self._lock:
+            src_conn = sqlite3.connect(f"file:{source_path}?mode=ro", uri=True)
+            dst_conn = sqlite3.connect(
+                self.db_path,
+                timeout=10.0,
+                isolation_level=None,
+                check_same_thread=False,
+            )
+            try:
+                dst_conn.execute("PRAGMA busy_timeout=5000")
+                src_conn.backup(dst_conn)
+            finally:
+                src_conn.close()
+                dst_conn.close()
+            self._init_schema()
 
     def _init_schema(self) -> None:
         with self._lock, self._connect() as conn:
