@@ -17,6 +17,11 @@ from .chat_privacy_repo import (
     ChatPrivacyRepository,
 )
 from .reports_repo import ReportsRepository
+from .state_rules_repo import (
+    VALID_RULE_TYPES,
+    VALID_STATE_NAMESPACES,
+    StateRulesRepository,
+)
 
 __all__ = [
     "MAX_PRIVACY_AUDIT_PAYLOAD_CHARS",
@@ -26,10 +31,13 @@ __all__ = [
     "SCRYPT_P",
     "SCRYPT_R",
     "SESSION_TTL_HOURS",
+    "VALID_RULE_TYPES",
+    "VALID_STATE_NAMESPACES",
     "AuthRepository",
     "ChatPrivacyRepository",
     "ReportsRepository",
     "SQLiteStoreBackend",
+    "StateRulesRepository",
     "hash_password",
     "utc_now_iso",
     "verify_password",
