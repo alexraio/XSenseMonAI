@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import sys
 import time
@@ -16,6 +17,7 @@ from fastapi.testclient import TestClient
 from runtime_store import (
     RuntimeStore,
     RuntimeStoreClient,
+    WorkerRuntimeStoreProtocol,
     ensure_internal_api_token,
     load_internal_api_token,
 )
@@ -509,3 +511,39 @@ def test_docker_compose_single_writer_security_invariants() -> None:
     assert "internal_auth:/app/internal_auth:ro" in fritz_section
     assert "RUNTIME_DB_PATH" not in analyzer_section
     assert "RUNTIME_DB_PATH" not in fritz_section
+
+
+def test_worker_runtime_store_protocol_parity(tmp_path: Path) -> None:
+    store = RuntimeStore(tmp_path / "xsensemon.db")
+    client = RuntimeStoreClient("http://web:8081", token="test-internal-token")
+    try:
+        assert isinstance(store, WorkerRuntimeStoreProtocol)
+        assert isinstance(client, WorkerRuntimeStoreProtocol)
+
+        protocol_methods = [
+            name
+            for name in WorkerRuntimeStoreProtocol.__dict__
+            if not name.startswith("_")
+            and callable(getattr(WorkerRuntimeStoreProtocol, name))
+        ]
+        assert len(protocol_methods) == 12
+
+        for name in protocol_methods:
+            proto_sig = inspect.signature(getattr(WorkerRuntimeStoreProtocol, name))
+            store_sig = inspect.signature(getattr(RuntimeStore, name))
+            client_sig = inspect.signature(getattr(RuntimeStoreClient, name))
+
+            for sig_name, other_sig in (("RuntimeStore", store_sig), ("RuntimeStoreClient", client_sig)):
+                proto_params = list(proto_sig.parameters.values())[1:]
+                other_params = list(other_sig.parameters.values())[1:]
+                assert [p.name for p in other_params] == [p.name for p in proto_params], (
+                    f"{sig_name}.{name} parameter names drifted"
+                )
+                assert [p.kind for p in other_params] == [p.kind for p in proto_params], (
+                    f"{sig_name}.{name} parameter kinds drifted"
+                )
+                assert [p.default for p in other_params] == [p.default for p in proto_params], (
+                    f"{sig_name}.{name} parameter defaults drifted"
+                )
+    finally:
+        client.close()
