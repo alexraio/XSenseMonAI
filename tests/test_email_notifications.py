@@ -22,10 +22,16 @@ from src.config import AppConfig
 from src.email_notifier import (
     EmailNotifier,
     parse_recipient_list,
+    render_ai_report_email,
     validate_email_address,
 )
 from src.log_redaction import configure_logging
-from src.models import AISecurityReport, FilterEvaluationResult, OutboundAnomalySummary
+from src.models import (
+    AISecurityReport,
+    FilterEvaluationResult,
+    FritzBoxAnomalySummary,
+    OutboundAnomalySummary,
+)
 from src.notifier import NotificationDispatcher
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -395,3 +401,42 @@ def test_web_api_email_test_and_on_demand_report_delivery(
         assert sent[1][1] == ["soc@example.com", "secops@example.com"]
         audit_entries = store.list_audit_log(limit=10)
         assert any(e["action"] == "report.send_email" for e in audit_entries)
+
+
+def test_render_ai_report_email_fritzbox_fallback_target_uses_src_host() -> None:
+    now = datetime(2026, 12, 16, 10, 0, tzinfo=UTC)
+    evaluation = FilterEvaluationResult(
+        window_start=now,
+        window_end=now,
+        router_source="fritzbox",
+        should_invoke_ai=True,
+        trigger_reasons=["FRITZ!Box host event"],
+        fritzbox_anomalies=[
+            FritzBoxAnomalySummary(
+                category="wifi",
+                sub_type="new_device",
+                action="observed",
+                total_hits=2,
+                dst_ip="",
+                src_ip="",
+                public_ip="",
+                src_host="fritz-device-1",
+            )
+        ],
+    )
+    report = AISecurityReport(
+        severity="WARNING",
+        title="FRITZ!Box New Device",
+        executive_summary="Observed a new host on WLAN.",
+        key_findings=["fritz-device-1 joined WLAN"],
+        recommended_actions=["Verify device identity"],
+        suspicious_ips=[],
+    )
+    subject, plain_body, html_body = render_ai_report_email(
+        report=report,
+        evaluation=evaluation,
+        subject_prefix="[XSenseMon]",
+    )
+    assert subject == "[XSenseMon] [FritzBoxMon - WARNING] FRITZ!Box New Device"
+    assert "fritz-device-1" in plain_body
+    assert "FRITZ!Box Telemetry Findings" in html_body

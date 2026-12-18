@@ -178,3 +178,17 @@ This file is the rolling chronological log (`log.md`) defined by the [LLM Wiki P
 
 - Rotated 36 chronological entries (`2026-10-23` through `2026-12-15`) into [`wiki/archive/log-2026-10-to-2026-12-15.md`](archive/log-2026-10-to-2026-12-15.md), removing the duplicate `2026-12-04` Endpoint Agent Milestone 1 block and preserving all `2026-12-16`–`2026-12-17` entries verbatim.
 - Reduced active [`wiki/log.md`](log.md) size from ~100.8 KB (660 lines) to ~24 KB while updating [`wiki/index.md`](index.md) and [`wiki/SCHEMA.md`](SCHEMA.md) with the log-rotation convention.
+
+---
+
+## [2026-12-18] chore | Added Refactoring Safety Nets: Pyright, WorkerRuntimeStoreProtocol, and Frontend Vitest (`chore/refactor-safety-nets`)
+
+- Completed Mode A read-only architecture & churn survey and executed Branch 1 (`chore/refactor-safety-nets`) in Mode B ahead of modularizing monolithic backend/frontend hotspots:
+  1. **Python Static Typechecking ([`pyproject.toml`](../pyproject.toml), [`.github/workflows/ci.yml`](../.github/workflows/ci.yml))**:
+     - Configured `pyright` (`typeCheckingMode = "standard"`, Python `3.12`) across `shared`, `web/backend`, `analyzer/src`, and `fritzbox-collector` in both `dev` extras and CI, and added `uv.lock` to [`.gitignore`](../.gitignore).
+     - Resolved 9 baseline type issues with zero `# type: ignore` suppressions, including a latent `AttributeError` in [`analyzer/src/email_notifier.py`](../analyzer/src/email_notifier.py) (`FritzBoxAnomalySummary` target fallback from nonexistent `.hostname` to `.src_host or .router_name`), typed private IPv4/IPv6 network constants in [`analyzer/src/anonymizer.py`](../analyzer/src/anonymizer.py), pre-initialized event lists in [`analyzer/src/main.py`](../analyzer/src/main.py), and explicit `os.getenv` narrowing in [`web/backend/app.py`](../web/backend/app.py).
+  2. **Single-Writer Parity Contract ([`shared/runtime_store/protocol.py`](../shared/runtime_store/protocol.py), [`tests/test_single_writer_and_state.py`](../tests/test_single_writer_and_state.py))**:
+     - Added `@runtime_checkable` `WorkerRuntimeStoreProtocol` covering all 12 worker-facing methods shared by `RuntimeStore` and `RuntimeStoreClient`, enforced statically by `pyright` and verified at runtime by `inspect.signature` parity tests.
+  3. **Frontend Vitest & Characterization Tests ([`vitest.config.ts`](../web/frontend/vitest.config.ts), [`src/test/setup.ts`](../web/frontend/src/test/setup.ts), [`src/__tests__/`](../web/frontend/src/__tests__/api.test.ts))**:
+     - Added Vitest + `jsdom` + `@testing-library/react` + `@testing-library/jest-dom` + `@testing-library/user-event` and wired `npm run test` into CI.
+     - Added characterization tests for [`api.ts`](../web/frontend/src/lib/api.ts), [`SettingsPage.tsx`](../web/frontend/src/pages/SettingsPage.tsx), and [`WizardPage.tsx`](../web/frontend/src/pages/WizardPage.tsx).

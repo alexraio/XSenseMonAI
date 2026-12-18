@@ -22,6 +22,7 @@ from .internal_auth import (
     ensure_internal_api_token,
     load_internal_api_token,
 )
+from .protocol import WorkerRuntimeStoreProtocol
 from .settings_schema import (
     SETTINGS_SPECS,
     SPECS_BY_ENV,
@@ -46,6 +47,7 @@ __all__ = [
     "RuntimeStore",
     "RuntimeStoreClient",
     "SecretBox",
+    "WorkerRuntimeStoreProtocol",
     "create_encrypted_backup",
     "ensure_internal_api_token",
     "extract_legacy_env_from_mapping",

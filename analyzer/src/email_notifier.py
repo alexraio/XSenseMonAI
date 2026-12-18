@@ -468,7 +468,7 @@ def _build_evaluation_detail_sections(
         plain_lines = ["\nFRITZ!Box Findings:"]
         html_rows = []
         for fb in evaluation.fritzbox_anomalies[:8]:
-            target = fb.dst_ip or fb.src_ip or fb.public_ip or fb.hostname
+            target = fb.dst_ip or fb.src_ip or fb.public_ip or fb.src_host or fb.router_name
             line = f"{fb.category}/{fb.sub_type}: {target} [{fb.action}, {fb.total_hits} hits]"
             plain_lines.append(f"- {line}")
             html_rows.append(
