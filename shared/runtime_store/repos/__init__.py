@@ -16,6 +16,7 @@ from .chat_privacy_repo import (
     MAX_PRIVACY_AUDIT_ROWS,
     ChatPrivacyRepository,
 )
+from .legacy_migration import migrate_legacy_json_state
 from .reports_repo import ReportsRepository
 from .state_rules_repo import (
     VALID_RULE_TYPES,
@@ -42,6 +43,7 @@ __all__ = [
     "StateRulesRepository",
     "WatchdogRepository",
     "hash_password",
+    "migrate_legacy_json_state",
     "utc_now_iso",
     "verify_password",
 ]
