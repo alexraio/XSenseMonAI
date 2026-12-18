@@ -202,7 +202,7 @@ describe('api client', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValueOnce(
-        new Response(new Blob(['encrypted-xsb']), {
+        new Response('encrypted-xsb', {
           status: 200,
           headers: {
             'Content-Disposition': 'attachment; filename="custom.xsb"',
@@ -220,7 +220,7 @@ describe('api client', () => {
 
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValueOnce(new Response(new Blob(['cfg-xsb']), { status: 200 })),
+      vi.fn().mockResolvedValueOnce(new Response('cfg-xsb', { status: 200 })),
     )
 
     const fallback = await api.downloadEncryptedBackup({
