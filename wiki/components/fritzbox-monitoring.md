@@ -10,7 +10,7 @@ tags:
   - vector
   - zero-token
   - loki
-timestamp: 2026-12-10T20:45:00Z
+timestamp: 2026-12-18T14:00:00Z
 ---
 
 # AVM FRITZ!Box Standalone Monitoring (`ROUTER_SOURCE=fritzbox`)
@@ -31,5 +31,5 @@ The FRITZ!Box Standalone mode extends PfsenseMon to home networks using an **AVM
    - [`ai_analyst.py`](../../analyzer/src/ai_analyst.py) and [`notifier.py`](../../analyzer/src/notifier.py) render FRITZ!OS-specific remediation and `[FritzBoxMon]` Telegram alerts, with optional zero-overhead `EndpointCorrelationEngine` compatibility (`{app="endpoint_audit"}`).
 4. **Grafana, XSenseBot & Isolated Testing**:
    - [`config/grafana/dashboard-fritzbox.json`](../../config/grafana/dashboard-fritzbox.json) visualizes alerts, category volume, and WAN throughput.
-   - [`web/backend/chat_tools.py`](../../web/backend/chat_tools.py) exposes `get_fritzbox_summary`, `get_fritzbox_devices`, and `get_fritzbox_exposure` to the XSenseBot Web UI assistant.
+   - [`web/backend/chat_tools.py`](../../web/backend/chat_tools.py) (delegating to [`web/backend/chat_tool_handlers/fritzbox.py`](../../web/backend/chat_tool_handlers/fritzbox.py)) exposes `get_fritzbox_summary`, `get_fritzbox_devices`, and `get_fritzbox_exposure` to the XSenseBot Web UI assistant.
    - [`docker-compose.fritzbox.yml`](../../docker-compose.fritzbox.yml) + [`.env.fritzbox.example`](../../.env.fritzbox.example) run an isolated stack on alternate ports (`3101`, `5143`, `5144`) using RFC 1918 (`192.168.178.1`) and RFC 5737 (`198.51.100.25`, `203.0.113.44`) test addresses.

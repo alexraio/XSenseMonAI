@@ -12,7 +12,7 @@ tags:
   - autodiscovery
   - anonymization
   - privacy-audit
-timestamp: 2026-12-18T12:45:00Z
+timestamp: 2026-12-18T14:00:00Z
 ---
 
 # XSenseMon Web UI & Zero-Docker-Socket Hot-Reload Control Plane
@@ -55,10 +55,11 @@ The **XSenseMon** Web UI (`web/`) provides a clean, utilitarian control plane in
 ## Guided Setup Wizard & Double-NAT DMZ Handling
 
 - **1-Click `.env` Migration**: Detects existing `.env` variables passed via Compose (`required: false`) and offers 1-click import without exposing plaintext secrets.
-- **Dashboard Telemetry Volume (`loki_reader.py`, `DashboardPage.tsx`)**:
-  - `fetch_dashboard_overview()` keys hourly buckets by full UTC ISO hour timestamp (`timestamp`) rather than `HH:00` strings so 24h and 72h ranges remain strictly chronological without wrap-around collisions, while the React Recharts `AreaChart` formats ticks and tooltip ranges in the browser's local timezone.
+- **Dashboard Telemetry Volume ([`loki_reader.py`](../../web/backend/loki_reader.py), [`loki/`](../../web/backend/loki/__init__.py), `DashboardPage.tsx`)**:
+  - `fetch_dashboard_overview()` (implemented in [`loki/overview.py`](../../web/backend/loki/overview.py) behind the `loki_reader.py` facade) keys hourly buckets by full UTC ISO hour timestamp (`timestamp`) rather than `HH:00` strings so 24h and 72h ranges remain strictly chronological without wrap-around collisions, while the React Recharts `AreaChart` formats ticks and tooltip ranges in the browser's local timezone.
 - **Router & Double-NAT DMZ Discovery ([`discovery_service.py`](../../web/backend/discovery_service.py), [`loki_reader.py`](../../web/backend/loki_reader.py))**:
-  - Passive Loki `{app="pfsense"}` inspection discovers gateway IPs, interfaces, and RFC1918 WAN traffic patterns, while probing an optional upstream FRITZ!Box (`192.168.178.1`).
+  - Passive Loki `{app="pfsense"}` inspection (`discover_pfsense_syslog()` in [`loki/overview.py`](../../web/backend/loki/overview.py)) discovers gateway IPs, interfaces, and RFC1918 WAN traffic patterns, while probing an optional upstream FRITZ!Box (`192.168.178.1`).
+  - Shared Loki HTTP transport, stream flattening, and backward pagination live in [`loki/client.py`](../../web/backend/loki/client.py), while PTR caching, DHCP identity lookup, GeoIP, and MAC OUI/interface enrichment live in [`loki/enrichment.py`](../../web/backend/loki/enrichment.py); domain queries are separated into [`loki/overview.py`](../../web/backend/loki/overview.py), [`loki/inventory.py`](../../web/backend/loki/inventory.py), [`loki/explorer.py`](../../web/backend/loki/explorer.py), and [`loki/rule_advisor.py`](../../web/backend/loki/rule_advisor.py).
   - When pfSense sits behind an upstream FRITZ!Box in DMZ (`pfsense_double_nat_dmz=true`), `router_source` stays `pfsense`, `<wan_iface>:WAN:<dmz_subnet>` context is preserved, and `fritzbox-collector` remains in **Standby**.
 - **LLM, Telegram & Email (SMTP) Auto-Discovery**: Probes local Ollama (`11434`) and LM Studio (`1234`), validates cloud/local LLM connections, verifies Telegram bots + `/getUpdates` `chat_id`, and configures optional SMTP email alerts (`STARTTLS`/`SSL`/LAN relay, provider presets, `POST /api/discovery/email/test`, and severity threshold filtering) while still supporting **Web UI-only** operation when notifications are disabled.
 
@@ -82,8 +83,8 @@ The **XSenseMon** Web UI (`web/`) provides a clean, utilitarian control plane in
 - **Floating Xbot-Style Widget ([`ChatWidget.tsx`](../../web/frontend/src/components/chat/ChatWidget.tsx), [`ChatMarkdown.tsx`](../../web/frontend/src/components/chat/ChatMarkdown.tsx))**:
   - Mounted persistently in [`App.tsx`](../../web/frontend/src/App.tsx) (bottom-right floating launcher expanding to compact `420px` or `740px` panel) using Dark/Light CSS tokens and XSS-safe pure-React Markdown rendering.
   - Provides live SSE streaming with collapsible tool-call indicators, Stop abort control, dynamic suggested prompts, `?` capabilities overview, SQLite-backed `History` / `New chat`, and `+ Add object` context chips (Network Devices, Endpoint Agents, AI Reports).
-- **Native Read-Only Tool Layer ([`chat_tools.py`](../../web/backend/chat_tools.py))**:
-  - Replaces the retired external Hermes CLI by providing 12 strictly read-only tools dynamically filtered by `router_source`: pfSense (`get_pfsense_summary` with backward Tier 3 pagination + GeoIP/ASN, `inspect_ip`, `get_outbound_anomalies`), FRITZ!Box (`get_fritzbox_summary`, `get_fritzbox_devices`, `get_fritzbox_exposure`), and cross-cutting tools (`get_endpoint_agents`, `get_endpoint_audit_summary`, `list_network_devices`, `list_active_suppression_rules`, `get_ai_reports`, and secret-free `get_system_status`), with a `12,000`-character payload budget.
+- **Native Read-Only Tool Layer ([`chat_tools.py`](../../web/backend/chat_tools.py), [`chat_tool_handlers/`](../../web/backend/chat_tool_handlers/__init__.py))**:
+  - Replaces the retired external Hermes CLI by providing 12 strictly read-only tools dynamically filtered by `router_source`: pfSense ([`chat_tool_handlers/pfsense.py`](../../web/backend/chat_tool_handlers/pfsense.py): `get_pfsense_summary` with backward Tier 3 pagination + GeoIP/ASN, `inspect_ip`, `get_outbound_anomalies`), FRITZ!Box ([`chat_tool_handlers/fritzbox.py`](../../web/backend/chat_tool_handlers/fritzbox.py): `get_fritzbox_summary`, `get_fritzbox_devices`, `get_fritzbox_exposure`), and cross-cutting platform tools ([`chat_tool_handlers/platform.py`](../../web/backend/chat_tool_handlers/platform.py): `get_endpoint_agents`, `get_endpoint_audit_summary`, `list_network_devices`, `list_active_suppression_rules`, `get_ai_reports`, and secret-free `get_system_status`), with schemas and `12,000`-character payload truncation in [`chat_tool_handlers/types.py`](../../web/backend/chat_tool_handlers/types.py) exposed via the [`chat_tools.py`](../../web/backend/chat_tools.py) facade.
 - **Multi-Provider Streaming Engine & Settings ([`chat_engine.py`](../../web/backend/chat_engine.py), [`chat.py`](../../web/backend/routers/chat.py))**:
   - Supports Anthropic/MiniMax `/v1/messages` (`tool_use`, omitting `temperature` for MiniMax and dropping `thinking` blocks) and OpenAI-compatible `/chat/completions` (`tool_calls` with stateful `<think>` stripping and HTTP 400 unsupported-tool detection).
   - Inherits Analyzer LLM settings by default or uses an independent Fernet-encrypted Assistant LLM configuration (`chat_use_custom_llm`, tested via `POST /api/discovery/chat-llm/test`), gated by `chat_enabled`, `chat_allow_readonly` RBAC, per-user rate limiting (`20` req / `5` min), and 30-session auto-pruning in `chat_sessions` / `chat_messages`.
