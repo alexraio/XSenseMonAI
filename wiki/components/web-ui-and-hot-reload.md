@@ -12,7 +12,7 @@ tags:
   - autodiscovery
   - anonymization
   - privacy-audit
-timestamp: 2026-12-18T14:00:00Z
+timestamp: 2026-12-18T15:30:00Z
 ---
 
 # XSenseMon Web UI & Zero-Docker-Socket Hot-Reload Control Plane
@@ -41,6 +41,7 @@ The **XSenseMon** Web UI (`web/`) provides a clean, utilitarian control plane in
 4. **Web Server & Dual HTTP/HTTPS Listeners ([`web/backend/server.py`](../../web/backend/server.py))**:
    - Serves FastAPI REST APIs and the compiled Vite + React + TypeScript + Tailwind SPA (`web/frontend/dist/`) on **HTTP `8080`** and optional **HTTPS `8443`** using a persisted self-signed X.509 certificate ([`tls.py`](../../web/backend/tls.py)).
    - Authentication uses `scrypt` password hashes, `HttpOnly` `SameSite=Lax` session cookies (with dynamic `Secure` flag on HTTPS), `admin`/`readonly` RBAC, personal Bearer API keys (`xsm_...`), Origin/Referer CSRF protection, and per-IP login rate limiting.
+   - Frontend HTTP, SSE streaming, and encrypted backup transfers are modularized under `web/frontend/src/lib/api/` ([`client.ts`](../../web/frontend/src/lib/api/client.ts), [`system.ts`](../../web/frontend/src/lib/api/system.ts), [`discovery.ts`](../../web/frontend/src/lib/api/discovery.ts), [`security.ts`](../../web/frontend/src/lib/api/security.ts), and [`chatAndPrivacy.ts`](../../web/frontend/src/lib/api/chatAndPrivacy.ts)) behind the backwards-compatible [`index.ts`](../../web/frontend/src/lib/api/index.ts) barrel (`@/lib/api`).
    - [`SettingsPage.tsx`](../../web/frontend/src/pages/SettingsPage.tsx) acts as a slim facade (navigation tabs/sidebar, config version status bar, settings save/reset, and shared secret-update modal) delegating each domain tab to dedicated components under `web/frontend/src/components/settings/` ([`types.ts`](../../web/frontend/src/components/settings/types.ts), [`RouterSettingsSection.tsx`](../../web/frontend/src/components/settings/RouterSettingsSection.tsx), [`AiSettingsSection.tsx`](../../web/frontend/src/components/settings/AiSettingsSection.tsx), [`PrivacyAuditSection.tsx`](../../web/frontend/src/components/settings/PrivacyAuditSection.tsx), [`NotificationsSettingsSection.tsx`](../../web/frontend/src/components/settings/NotificationsSettingsSection.tsx), [`DetectionSettingsSection.tsx`](../../web/frontend/src/components/settings/DetectionSettingsSection.tsx), and [`SystemSettingsSection.tsx`](../../web/frontend/src/components/settings/SystemSettingsSection.tsx)).
 
 5. **Portable Encrypted Backup & Restore ([`backup.py`](../../shared/runtime_store/backup.py), [`routers/backup.py`](../../web/backend/routers/backup.py), `EncryptedBackupModals.tsx`)**:
@@ -54,6 +55,7 @@ The **XSenseMon** Web UI (`web/`) provides a clean, utilitarian control plane in
 
 ## Guided Setup Wizard & Double-NAT DMZ Handling
 
+- **Modular Wizard Shell & Step Components ([`WizardPage.tsx`](../../web/frontend/src/pages/WizardPage.tsx), `web/frontend/src/components/wizard/`)**: [`WizardPage.tsx`](../../web/frontend/src/pages/WizardPage.tsx) coordinates the 5-step shell, Step 1 (`Welcome & Host`), and service-sync polling on top of [`wizardState.ts`](../../web/frontend/src/components/wizard/wizardState.ts) (`WizardDraft`, unified settings hydration, and `buildWizardCompletePayload()`), delegating Steps 2–5 to [`RouterNetworkStep.tsx`](../../web/frontend/src/components/wizard/RouterNetworkStep.tsx), [`AiEngineStep.tsx`](../../web/frontend/src/components/wizard/AiEngineStep.tsx), [`NotificationsStep.tsx`](../../web/frontend/src/components/wizard/NotificationsStep.tsx), and [`ReviewApplyStep.tsx`](../../web/frontend/src/components/wizard/ReviewApplyStep.tsx).
 - **1-Click `.env` Migration**: Detects existing `.env` variables passed via Compose (`required: false`) and offers 1-click import without exposing plaintext secrets.
 - **Dashboard Telemetry Volume ([`loki_reader.py`](../../web/backend/loki_reader.py), [`loki/`](../../web/backend/loki/__init__.py), `DashboardPage.tsx`)**:
   - `fetch_dashboard_overview()` (implemented in [`loki/overview.py`](../../web/backend/loki/overview.py) behind the `loki_reader.py` facade) keys hourly buckets by full UTC ISO hour timestamp (`timestamp`) rather than `HH:00` strings so 24h and 72h ranges remain strictly chronological without wrap-around collisions, while the React Recharts `AreaChart` formats ticks and tooltip ranges in the browser's local timezone.
