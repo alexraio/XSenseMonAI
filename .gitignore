@@ -25,6 +25,7 @@ env/
 .coverage
 .coverage.*
 htmlcov/
+uv.lock
 
 # Local deduplication state, user-specific known flows & runtime caches
 *dedup_cache*.json

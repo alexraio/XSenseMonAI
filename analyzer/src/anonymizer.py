@@ -44,15 +44,15 @@ PLACEHOLDER_RE = re.compile(
 
 # Explicit private/local IP networks (avoids Python stdlib `is_private` catching RFC 5737 test ranges)
 _PRIVATE_V4_NETS: tuple[ipaddress.IPv4Network, ...] = (
-    ipaddress.ip_network("10.0.0.0/8"),
-    ipaddress.ip_network("172.16.0.0/12"),
-    ipaddress.ip_network("192.168.0.0/16"),
-    ipaddress.ip_network("100.64.0.0/10"),  # RFC 6598 CGNAT / Tailscale
-    ipaddress.ip_network("169.254.0.0/16"),  # IPv4 link-local
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+    ipaddress.IPv4Network("100.64.0.0/10"),  # RFC 6598 CGNAT / Tailscale
+    ipaddress.IPv4Network("169.254.0.0/16"),  # IPv4 link-local
 )
 _PRIVATE_V6_NETS: tuple[ipaddress.IPv6Network, ...] = (
-    ipaddress.ip_network("fc00::/7"),  # IPv6 ULA
-    ipaddress.ip_network("fe80::/10"),  # IPv6 link-local
+    ipaddress.IPv6Network("fc00::/7"),  # IPv6 ULA
+    ipaddress.IPv6Network("fe80::/10"),  # IPv6 link-local
 )
 
 SYSTEM_USERS: frozenset[str] = frozenset(

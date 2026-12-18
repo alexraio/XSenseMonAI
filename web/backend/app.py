@@ -64,16 +64,10 @@ def create_app(
         if enable_watchdog_loop is not None
         else os.getenv("XSENSEMON_DISABLE_WATCHDOG_LOOP", "").strip() != "1"
     )
-    resolved_tpl = vector_template_path or (
-        Path(os.getenv("VECTOR_TEMPLATE_PATH"))
-        if os.getenv("VECTOR_TEMPLATE_PATH")
-        else None
-    )
-    resolved_vec = vector_runtime_path or (
-        Path(os.getenv("VECTOR_RUNTIME_PATH"))
-        if os.getenv("VECTOR_RUNTIME_PATH")
-        else None
-    )
+    env_tpl = os.getenv("VECTOR_TEMPLATE_PATH")
+    resolved_tpl = vector_template_path or (Path(env_tpl) if env_tpl else None)
+    env_vec = os.getenv("VECTOR_RUNTIME_PATH")
+    resolved_vec = vector_runtime_path or (Path(env_vec) if env_vec else None)
     resolved_certs = Path(cert_dir or os.getenv("WEB_CERT_DIR", "/app/data/certs"))
     resolved_static = Path(static_dir or os.getenv("STATIC_DIR", "/app/static"))
     resolved_config_dir = Path(

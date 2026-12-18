@@ -28,7 +28,12 @@ from .known_flows import KnownFlowRule, build_flow_suggestions, parse_compact_fl
 from .known_fritzbox_rules import KnownFritzBoxRule, build_fritzbox_rule_suggestions
 from .log_redaction import configure_logging
 from .loki_client import LokiClient
-from .models import ActiveMonitoringMode, FilterEvaluationResult
+from .models import (
+    ActiveMonitoringMode,
+    FilterEvaluationResult,
+    NormalizedFritzBoxEvent,
+    NormalizedLogEvent,
+)
 from .notifier import NotificationChannel, NotificationDispatcher, TelegramNotifier
 from .scheduler import SchedulerState, plan_analysis_windows
 
@@ -210,6 +215,8 @@ def run_analysis_window(
         active_mode or config.monitoring_mode,
     )
 
+    events: list[NormalizedLogEvent] = []
+    fb_events: list[NormalizedFritzBoxEvent] = []
     try:
         if config.router_source == "fritzbox":
             fb_events = loki.fetch_fritzbox_events(start_time=window_start, end_time=window_end)
