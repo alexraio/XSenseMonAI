@@ -22,10 +22,12 @@ from .state_rules_repo import (
     VALID_STATE_NAMESPACES,
     StateRulesRepository,
 )
+from .watchdog_repo import MAX_WATCHDOG_INCIDENTS, WatchdogRepository
 
 __all__ = [
     "MAX_PRIVACY_AUDIT_PAYLOAD_CHARS",
     "MAX_PRIVACY_AUDIT_ROWS",
+    "MAX_WATCHDOG_INCIDENTS",
     "SCRYPT_DKLEN",
     "SCRYPT_N",
     "SCRYPT_P",
@@ -38,6 +40,7 @@ __all__ = [
     "ReportsRepository",
     "SQLiteStoreBackend",
     "StateRulesRepository",
+    "WatchdogRepository",
     "hash_password",
     "utc_now_iso",
     "verify_password",
