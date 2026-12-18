@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, api } from '@/lib/api'
+import { ApiError, api, type ChatStreamEvent } from '@/lib/api'
 
 describe('api client', () => {
   afterEach(() => {
@@ -121,5 +121,179 @@ describe('api client', () => {
     expect(caught).toBeInstanceOf(ApiError)
     expect((caught as ApiError).status).toBe(502)
     expect((caught as ApiError).message).toBe('Bad Gateway')
+  })
+
+  it('parses SSE frames split across arbitrary chunks and skips malformed JSON in streamChatMessage', async () => {
+    const encoder = new TextEncoder()
+    const sseChunks = [
+      'event: session\r\ndata: {"session_id":"s1","session_title":"Check",',
+      '"user_message_id":"m1"}\n\nevent: delta\ndata: {"text":"Hel',
+      'lo"}\n\n: keepalive\n\nevent: delta\ndata: {not-valid-json}\n\n',
+      'event: delta\ndata: {"text":\ndata: " world"}\n\nevent: done\ndata: {"session_title":"Check","message":{"id":"m2","session_id":"s1","role":"assistant","content":"Hello world","tool_calls":[],"attached_objects":[],"model_used":"MiniMax-M2.5","created_at":"2026-12-18T12:00:00Z"}}',
+    ]
+
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of sseChunks) {
+          controller.enqueue(encoder.encode(chunk))
+        }
+        controller.close()
+      },
+    })
+
+    const mockFetch = vi.fn().mockResolvedValue(
+      new Response(stream, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      }),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    const events: ChatStreamEvent[] = []
+    await api.streamChatMessage(
+      's1',
+      { content: 'Analyze 203.0.113.5', attached_objects: [] },
+      (ev) => events.push(ev),
+    )
+
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+    const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/chat/sessions/s1/messages')
+    expect(init.credentials).toBe('include')
+
+    expect(events).toHaveLength(4)
+    expect(events[0]).toMatchObject({ type: 'session', session_id: 's1', user_message_id: 'm1' })
+    expect(events[1]).toMatchObject({ type: 'delta', text: 'Hello' })
+    expect(events[2]).toMatchObject({ type: 'delta', text: ' world' })
+    expect(events[3]).toMatchObject({ type: 'done', session_title: 'Check' })
+  })
+
+  it('throws ApiError on HTTP error or empty body in streamChatMessage', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: 'Rate limit exceeded' }), {
+          status: 429,
+          statusText: 'Too Many Requests',
+        }),
+      ),
+    )
+
+    await expect(
+      api.streamChatMessage('s1', { content: 'hi', attached_objects: [] }, () => undefined),
+    ).rejects.toMatchObject({ status: 429, message: 'Rate limit exceeded' })
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        body: null,
+      } as unknown as Response),
+    )
+
+    await expect(
+      api.streamChatMessage('s1', { content: 'hi', attached_objects: [] }, () => undefined),
+    ).rejects.toMatchObject({ status: 500, message: 'Empty streaming response from chat server' })
+  })
+
+  it('handles Content-Disposition filename, fallback filename, and errors in downloadEncryptedBackup', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce(
+        new Response(new Blob(['encrypted-xsb']), {
+          status: 200,
+          headers: {
+            'Content-Disposition': 'attachment; filename="custom.xsb"',
+          },
+        }),
+      ),
+    )
+
+    const withHeader = await api.downloadEncryptedBackup({
+      passphrase: 'correct-horse-battery-staple',
+      mode: 'full',
+    })
+    expect(withHeader.filename).toBe('custom.xsb')
+    expect(withHeader.blob.size).toBeGreaterThan(0)
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce(new Response(new Blob(['cfg-xsb']), { status: 200 })),
+    )
+
+    const fallback = await api.downloadEncryptedBackup({
+      passphrase: 'correct-horse-battery-staple',
+      mode: 'config_only',
+    })
+    expect(fallback.filename).toBe('xsensemon-backup-config_only.xsb')
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: 'Passphrase too short' }), {
+          status: 400,
+          statusText: 'Bad Request',
+        }),
+      ),
+    )
+
+    await expect(
+      api.downloadEncryptedBackup({ passphrase: 'short', mode: 'full' }),
+    ).rejects.toMatchObject({ status: 400, message: 'Passphrase too short' })
+  })
+
+  it('builds query strings and FormData endpoints consistently across security, privacy, and backup helpers', async () => {
+    const mockFetch = vi.fn().mockImplementation(() =>
+      Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 })),
+    )
+    vi.stubGlobal('fetch', mockFetch)
+
+    await api.listReports({ severity: 'CRITICAL', unread_only: true, limit: 25 })
+    expect(mockFetch.mock.calls[0][0]).toBe(
+      '/api/reports?severity=CRITICAL&unread_only=true&limit=25',
+    )
+
+    await api.queryEvents({
+      source: 'pfsense',
+      tier: 'tier1',
+      search: '203.0.113.5',
+      minutes: 60,
+      limit: 50,
+    })
+    expect(mockFetch.mock.calls[1][0]).toBe(
+      '/api/network/events?source=pfsense&tier=tier1&search=203.0.113.5&minutes=60&limit=50',
+    )
+
+    await api.listPrivacyAudit()
+    expect(mockFetch.mock.calls[2][0]).toBe('/api/privacy-audit')
+
+    await api.listPrivacyAudit({
+      limit: 20,
+      offset: 10,
+      source: 'xsensebot',
+      privacy_status: 'anonymized',
+    })
+    expect(mockFetch.mock.calls[3][0]).toBe(
+      '/api/privacy-audit?limit=20&offset=10&source=xsensebot&privacy_status=anonymized',
+    )
+
+    expect(
+      api.getPrivacyAuditExportUrl({
+        format: 'csv',
+        source: 'analyzer',
+        privacy_status: 'anonymized',
+      }),
+    ).toBe('/api/privacy-audit/export?format=csv&source=analyzer&privacy_status=anonymized')
+
+    expect(api.getRulesExportUrl('flow')).toBe('/api/rules/export?rule_type=flow')
+
+    const file = new File(['xsb-bytes'], 'dr.xsb', { type: 'application/octet-stream' })
+    await api.restoreEncryptedBackup(file, 'correct-horse-battery-staple', true)
+    const [restoreUrl, restoreInit] = mockFetch.mock.calls[4] as [string, RequestInit]
+    expect(restoreUrl).toBe('/api/bootstrap/backup/restore')
+    expect(restoreInit.method).toBe('POST')
+    expect(restoreInit.body).toBeInstanceOf(FormData)
   })
 })

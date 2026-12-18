@@ -12,13 +12,29 @@ const mocks = vi.hoisted(() => ({
   completeWizard: vi.fn(),
   getSystemStatus: vi.fn(),
   listReports: vi.fn(),
+  importLegacyEnv: vi.fn(),
+  discoverPfSenseSyslog: vi.fn(),
+  probeFritzBox: vi.fn(),
+  probeLocalLlm: vi.fn(),
+  testLlm: vi.fn(),
+  verifyTelegram: vi.fn(),
+  discoverTelegramChatId: vi.fn(),
+  testTelegram: vi.fn(),
+  testEmail: vi.fn(),
+  runSmokeTest: vi.fn(),
   refreshAuth: vi.fn(),
+  bootstrapState: {
+    needs_bootstrap: false,
+    setup_completed: false,
+    has_legacy_env: false,
+    https_enabled: false,
+  },
 }))
 
 vi.mock('@/lib/auth', () => ({
   useAuth: () => ({
     loading: false,
-    bootstrap: { needs_bootstrap: false, setup_completed: false, has_legacy_env: false },
+    bootstrap: mocks.bootstrapState,
     user: {
       id: 'u1',
       username: 'admin',
@@ -47,6 +63,16 @@ vi.mock('@/lib/api', () => ({
     completeWizard: mocks.completeWizard,
     getSystemStatus: mocks.getSystemStatus,
     listReports: mocks.listReports,
+    importLegacyEnv: mocks.importLegacyEnv,
+    discoverPfSenseSyslog: mocks.discoverPfSenseSyslog,
+    probeFritzBox: mocks.probeFritzBox,
+    probeLocalLlm: mocks.probeLocalLlm,
+    testLlm: mocks.testLlm,
+    verifyTelegram: mocks.verifyTelegram,
+    discoverTelegramChatId: mocks.discoverTelegramChatId,
+    testTelegram: mocks.testTelegram,
+    testEmail: mocks.testEmail,
+    runSmokeTest: mocks.runSmokeTest,
   },
 }))
 
@@ -73,6 +99,10 @@ function renderWizardPage() {
 describe('WizardPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.bootstrapState.needs_bootstrap = false
+    mocks.bootstrapState.setup_completed = false
+    mocks.bootstrapState.has_legacy_env = false
+    mocks.bootstrapState.https_enabled = false
     mocks.getSettings.mockResolvedValue({
       config_version: 1,
       settings: {
@@ -164,5 +194,264 @@ describe('WizardPage', () => {
     ]) {
       expect(secretKey in payload).toBe(false)
     }
+  })
+
+  it('imports legacy .env settings in Step 1 and hydrates downstream steps', async () => {
+    mocks.bootstrapState.has_legacy_env = true
+    mocks.importLegacyEnv.mockResolvedValue({
+      imported: true,
+      imported_keys: ['router_source', 'ai_report_language', 'pfsense_interface_context'],
+      settings: {
+        router_source: 'pfsense',
+        pfsense_double_nat_dmz: true,
+        pfsense_dmz_subnet: '192.168.178.0/24',
+        pfsense_interface_context: 'igc0:WAN:192.168.178.0/24,igc1:LAN:192.168.10.0/24',
+        ai_report_language: 'German',
+      },
+    })
+
+    const user = userEvent.setup()
+    renderWizardPage()
+
+    await waitFor(() => expect(mocks.getSettings).toHaveBeenCalledTimes(1))
+    await user.click(screen.getByRole('button', { name: /Import \.env Settings/i }))
+
+    expect(
+      await screen.findByText('Imported 3 settings from existing .env.'),
+    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /Next: Router & Network/i }))
+    expect(
+      screen.getByDisplayValue('igc0:WAN:192.168.178.0/24,igc1:LAN:192.168.10.0/24'),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/Double-NAT DMZ active \(FRITZ!Box collector remains in Standby\)/i),
+    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /5\s*Apply & Verify/i }))
+    expect(await screen.findByText('German')).toBeInTheDocument()
+  })
+
+  it('runs pfSense syslog auto-discovery with Double-NAT DMZ and Docker NAT proxy warning in Step 2', async () => {
+    mocks.discoverPfSenseSyslog.mockResolvedValue({
+      loki_ready: true,
+      events_seen: 42,
+      gateway_ips: [],
+      docker_nat_host_ignored: '192.168.65.1',
+      wan_ip_candidates: ['192.168.178.2'],
+      interfaces: [
+        {
+          interface: 'igc0',
+          event_count: 30,
+          directions: ['in'],
+          actions: ['block'],
+          sample_src_ips: ['198.51.100.12'],
+          sample_dst_ips: ['192.168.178.2'],
+          suggested_role: 'WAN',
+          suggested_cidr: '192.168.178.0/24',
+          double_nat_suspected: true,
+        },
+      ],
+      suggested_wan_interfaces: ['igc0'],
+      suggested_interface_context: 'igc0:WAN:192.168.178.0/24',
+      double_nat_detected: true,
+      dmz_subnet_guess: '192.168.178.0/24',
+      upstream_fritzbox: {
+        reachable: true,
+        host: '192.168.178.1',
+        message: 'Upstream FRITZ!Box reachable at 192.168.178.1 (standby preserved).',
+      },
+    })
+
+    const user = userEvent.setup()
+    renderWizardPage()
+    await waitFor(() => expect(mocks.getSettings).toHaveBeenCalledTimes(1))
+
+    await user.click(screen.getByRole('button', { name: /Next: Router & Network/i }))
+    await user.click(screen.getByRole('button', { name: /Auto-Discover from Live Syslog/i }))
+
+    await waitFor(() => expect(mocks.discoverPfSenseSyslog).toHaveBeenCalledTimes(1))
+    expect(screen.getByText(/Docker Desktop NAT proxy/i)).toBeInTheDocument()
+    expect(
+      screen.getByText('Upstream FRITZ!Box reachable at 192.168.178.1 (standby preserved).'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Discovered Interfaces')).toBeInTheDocument()
+    expect(screen.getByText('192.168.178.2')).toBeInTheDocument()
+  })
+
+  it('switches to FRITZ!Box standalone mode, toggles TLS port, and probes TR-064 in Step 2', async () => {
+    mocks.probeFritzBox.mockResolvedValue({
+      ok: true,
+      reachable: true,
+      authenticated: true,
+      message: 'FRITZ!Box 7590 connected via TR-064',
+    })
+
+    const user = userEvent.setup()
+    renderWizardPage()
+    await waitFor(() => expect(mocks.getSettings).toHaveBeenCalledTimes(1))
+
+    await user.click(screen.getByRole('button', { name: /Next: Router & Network/i }))
+    await user.click(screen.getByRole('button', { name: /AVM FRITZ!Box \(Standalone\)/i }))
+
+    expect(screen.getByText('TLS enabled (49443)')).toBeInTheDocument()
+    await user.click(screen.getByRole('switch', { name: /Use TLS for FRITZ!Box TR-064/i }))
+    expect(screen.getByText('Plain HTTP (49000)')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('49000')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /Probe FRITZ!Box TR-064/i }))
+    await waitFor(() =>
+      expect(mocks.probeFritzBox).toHaveBeenCalledWith({
+        host: '192.168.178.1',
+        port: 49000,
+        use_tls: false,
+        username: 'pfsensemon',
+        password: '',
+      }),
+    )
+    expect(await screen.findByText('FRITZ!Box 7590 connected via TR-064')).toBeInTheDocument()
+  })
+
+  it('scans local LLMs, updates Cloud Anonymization badge, and tests LLM connection in Step 3', async () => {
+    mocks.probeLocalLlm.mockResolvedValue({
+      endpoints: [
+        {
+          provider: 'ollama',
+          label: 'Ollama',
+          base_url: 'http://host.docker.internal:11434/v1',
+          reachable: true,
+          models: ['qwen2.5:14b'],
+          error: '',
+        },
+      ],
+    })
+    mocks.testLlm.mockResolvedValue({
+      ok: true,
+      message: 'Connected to qwen2.5:14b',
+      models: ['qwen2.5:14b'],
+      warning: 'Context window under 16k may truncate long batches.',
+    })
+
+    const user = userEvent.setup()
+    renderWizardPage()
+    await waitFor(() => expect(mocks.getSettings).toHaveBeenCalledTimes(1))
+
+    await user.click(screen.getByRole('button', { name: /3\s*AI Engine/i }))
+    expect(screen.getByText('Active (Cloud)')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /Scan Local Ollama \/ LM Studio/i }))
+    await waitFor(() => expect(mocks.probeLocalLlm).toHaveBeenCalledTimes(1))
+    await user.click(await screen.findByRole('button', { name: /Use qwen2\.5:14b/i }))
+
+    expect(screen.getByText('Bypassed (Local LLM)')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /Test LLM Connection/i }))
+    await waitFor(() =>
+      expect(mocks.testLlm).toHaveBeenCalledWith({
+        provider: 'ollama',
+        base_url: 'http://host.docker.internal:11434/v1',
+        api_key: '',
+        model: 'qwen2.5:14b',
+        max_tokens: 3200,
+      }),
+    )
+    expect(await screen.findByText('Connected to qwen2.5:14b')).toBeInTheDocument()
+    expect(
+      screen.getByText('Context window under 16k may truncate long batches.'),
+    ).toBeInTheDocument()
+  })
+
+  it('configures and tests Telegram and Email SMTP notifications in Step 4', async () => {
+    mocks.verifyTelegram.mockResolvedValue({ ok: true, message: 'Bot @xsensemon_bot verified' })
+    mocks.discoverTelegramChatId.mockResolvedValue({
+      ok: true,
+      chat_id: '123456789',
+      message: 'Detected chat ID 123456789',
+    })
+    mocks.testTelegram.mockResolvedValue({ ok: true, message: 'Telegram test message sent' })
+    mocks.testEmail.mockResolvedValue({ ok: true, message: 'SMTP test email delivered' })
+
+    const user = userEvent.setup()
+    renderWizardPage()
+    await waitFor(() => expect(mocks.getSettings).toHaveBeenCalledTimes(1))
+
+    await user.click(screen.getByRole('button', { name: /4\s*Notifications/i }))
+    expect(screen.getByRole('button', { name: /Skip \(Web UI Only\)/i })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('switch', { name: /Enable Telegram Alerts/i }))
+    await user.type(screen.getByPlaceholderText('123456789:AAF...'), '123456789:AAFTESTTOKEN')
+    await user.click(screen.getByRole('button', { name: /Verify Bot/i }))
+    expect(await screen.findByText('Bot @xsensemon_bot verified')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /Auto-Detect/i }))
+    expect(await screen.findByDisplayValue('123456789')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /Send Test Message/i }))
+    expect(await screen.findByText('Telegram test message sent')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('switch', { name: /Enable Email Alerts/i }))
+    expect(screen.getByRole('button', { name: /Next: Review & Apply/i })).toBeInTheDocument()
+
+    await user.type(screen.getByPlaceholderText('smtp.example.com'), 'mail.example.com')
+    await user.type(screen.getAllByPlaceholderText('alerts@example.com')[1], 'noreply@example.com')
+    await user.type(screen.getByPlaceholderText('admin@example.com'), 'secops@example.com')
+    await user.click(screen.getByRole('button', { name: /Send Test Email/i }))
+
+    await waitFor(() =>
+      expect(mocks.testEmail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          smtp_host: 'mail.example.com',
+          smtp_port: 587,
+          smtp_security: 'starttls',
+          email_from: 'noreply@example.com',
+          email_to: 'secops@example.com',
+        }),
+      ),
+    )
+    expect(await screen.findByText('SMTP test email delivered')).toBeInTheDocument()
+  })
+
+  it('runs smoke test and polls live service sync on Step 5', async () => {
+    mocks.runSmokeTest.mockResolvedValue({
+      ok: true,
+      message: 'Synthetic syslog event observed in Loki',
+    })
+    mocks.getSystemStatus.mockResolvedValue({
+      config_version: 2,
+      setup_completed: true,
+      router_source: 'pfsense',
+      pfsense_double_nat_dmz: false,
+      loki_ready: true,
+      services: [
+        {
+          service: 'analyzer',
+          status: 'running',
+          applied_config_version: 2,
+          in_sync: true,
+          detail: 'Healthy',
+          last_heartbeat: '2026-12-18T12:00:00Z',
+        },
+      ],
+      tls: {
+        exists: true,
+        san_hosts: ['localhost'],
+        expires_at: '2027-12-18T10:00:00Z',
+        fingerprint_sha256: 'deadbeef',
+      },
+    })
+
+    const user = userEvent.setup()
+    renderWizardPage()
+    await waitFor(() => expect(mocks.getSettings).toHaveBeenCalledTimes(1))
+
+    await user.click(screen.getByRole('button', { name: /5\s*Apply & Verify/i }))
+    await user.click(screen.getByRole('button', { name: /Run Pipeline Smoke Test/i }))
+    await waitFor(() => expect(mocks.runSmokeTest).toHaveBeenCalledWith('pfsense'))
+    expect(await screen.findByText('Synthetic syslog event observed in Loki')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /Apply & Activate Pipeline/i }))
+    expect(await screen.findByText('Live Service Sync (Target Config v2)')).toBeInTheDocument()
+    expect(screen.getByText('analyzer')).toBeInTheDocument()
+    expect(screen.getByText('v2')).toBeInTheDocument()
   })
 })
