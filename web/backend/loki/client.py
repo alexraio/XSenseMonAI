@@ -33,6 +33,20 @@ class LokiRangeQueryFn(Protocol):
     ) -> list[dict[str, Any]]: ...
 
 
+class LokiMetricRangeQueryFn(Protocol):
+    """Callable contract matching `query_loki_metric_range`."""
+
+    def __call__(
+        self,
+        loki_url: str,
+        query: str,
+        start: datetime,
+        end: datetime,
+        step_seconds: int = 3600,
+        timeout: float = 15.0,
+    ) -> list[dict[str, Any]]: ...
+
+
 class LokiRecordsQueryFn(Protocol):
     """Callable contract matching `query_loki_records` / `chat_tools.query_loki`."""
 
@@ -118,6 +132,29 @@ def query_loki_range(
         limit=limit,
         timeout=timeout,
     )
+
+
+def query_loki_metric_range(
+    loki_url: str,
+    query: str,
+    start: datetime,
+    end: datetime,
+    step_seconds: int = 3600,
+    timeout: float = 15.0,
+) -> list[dict[str, Any]]:
+    """Execute a LogQL metric `/loki/api/v1/query_range` request and return matrix series."""
+    params: dict[str, Any] = {
+        "query": query,
+        "start": str(int(start.timestamp())),
+        "end": str(int(end.timestamp())),
+        "step": str(max(1, int(step_seconds))),
+    }
+    url = f"{loki_url.rstrip('/')}/loki/api/v1/query_range"
+    with httpx.Client(timeout=timeout) as client:
+        resp = client.get(url, params=params)
+        resp.raise_for_status()
+        data = resp.json()
+    return list(data.get("data", {}).get("result", []))
 
 
 def parse_loki_streams(streams: list[dict[str, Any]]) -> list[dict[str, Any]]:

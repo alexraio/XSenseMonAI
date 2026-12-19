@@ -10,7 +10,7 @@ from typing import Any
 from runtime_store import RuntimeStore
 
 from .loki.client import check_loki_ready as check_loki_ready
-from .loki.client import query_loki_range
+from .loki.client import query_loki_metric_range, query_loki_range
 from .loki.enrichment import clear_ptr_cache as clear_ptr_cache
 from .loki.enrichment import resolve_ptr_batch as _resolve_ptr_batch
 from .loki.explorer import query_event_explorer as _query_event_explorer_impl
@@ -25,6 +25,7 @@ __all__ = [
     "socket",
     "check_loki_ready",
     "_query_loki_range",
+    "_query_loki_metric_range",
     "clear_ptr_cache",
     "_resolve_ptr_batch",
     "fetch_dashboard_overview",
@@ -48,6 +49,24 @@ def _query_loki_range(
     return query_loki_range(loki_url, query, start, end, limit=limit, timeout=timeout)
 
 
+def _query_loki_metric_range(
+    loki_url: str,
+    query: str,
+    start: datetime,
+    end: datetime,
+    step_seconds: int = 3600,
+    timeout: float = 15.0,
+) -> list[dict[str, Any]]:
+    return query_loki_metric_range(
+        loki_url,
+        query,
+        start,
+        end,
+        step_seconds=step_seconds,
+        timeout=timeout,
+    )
+
+
 def fetch_dashboard_overview(
     loki_url: str,
     *,
@@ -61,6 +80,7 @@ def fetch_dashboard_overview(
         hours=hours,
         ready_fn=check_loki_ready,
         query_range_fn=_query_loki_range,
+        query_metric_range_fn=_query_loki_metric_range,
     )
 
 

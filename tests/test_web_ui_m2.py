@@ -1056,30 +1056,90 @@ def test_rule_advisor_suggestions_across_all_three_types(
 
 def test_dashboard_overview_hourly_buckets_no_wraparound_24h_and_72h(monkeypatch: Any) -> None:
     now = datetime.now(tz=UTC)
-    cur_hour_dt = now.replace(minute=0, second=5, microsecond=0)
+    cur_hour_dt = now.replace(minute=0, second=0, microsecond=0)
+    prev_12h_dt = cur_hour_dt - timedelta(hours=12)
     prev_24h_dt = cur_hour_dt - timedelta(hours=24)
     prev_72h_dt = cur_hour_dt - timedelta(hours=72)
+    latest_event_dt = cur_hour_dt + timedelta(minutes=15, seconds=30)
 
-    ns_cur = str(int(cur_hour_dt.timestamp() * 1e9))
-    ns_24h = str(int(prev_24h_dt.timestamp() * 1e9))
-    ns_72h = str(int(prev_72h_dt.timestamp() * 1e9))
+    # Loki `sum_over_time(...[1h])` evaluates at T covering `(T - 1h, T]`, so step timestamps
+    # are bucket + 1h.
+    step_cur = int((cur_hour_dt + timedelta(hours=1)).timestamp())
+    step_12h = int((prev_12h_dt + timedelta(hours=1)).timestamp())
+    step_24h = int((prev_24h_dt + timedelta(hours=1)).timestamp())
+    step_72h = int((prev_72h_dt + timedelta(hours=1)).timestamp())
+    ns_latest = str(int(latest_event_dt.timestamp() * 1e9))
 
-    def fake_query(_url: str, query: str, *_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
-        if 'security_tier="tier_3_wan_blocked"' in query:
+    metric_calls: list[tuple[str, datetime, datetime, int]] = []
+    range_calls: list[tuple[str, int]] = []
+
+    def fake_metric_query(
+        _url: str,
+        query: str,
+        start: datetime,
+        end: datetime,
+        step_seconds: int = 3600,
+        **_kwargs: Any,
+    ) -> list[dict[str, Any]]:
+        metric_calls.append((query, start, end, step_seconds))
+        if '{app="pfsense"' in query:
             return [
                 {
-                    "stream": {"app": "pfsense", "security_tier": "tier_3_wan_blocked"},
+                    "metric": {"security_tier": "tier_3_wan_blocked"},
                     "values": [
-                        [ns_cur, json.dumps({"hit_count": 42})],
-                        [ns_24h, json.dumps({"hit_count": 7})],
-                        [ns_72h, json.dumps({"hit_count": 11})],
+                        [step_72h, "1100"],
+                        [step_24h, "4200"],
+                        [step_12h, "5300"],
+                        [step_cur, "2400"],
+                    ],
+                },
+                {
+                    "metric": {"security_tier": "tier_1_outbound_suspicious"},
+                    "values": [
+                        [step_12h, "15"],
+                        [step_cur, "4"],
+                    ],
+                },
+            ]
+        if '{app="fritzbox"' in query:
+            return [
+                {
+                    "metric": {},
+                    "values": [
+                        [step_12h, "8"],
+                    ],
+                }
+            ]
+        if '{app="endpoint_audit"' in query:
+            return [
+                {
+                    "metric": {},
+                    "values": [
+                        [step_24h, "120"],
+                        [step_cur, "300"],
                     ],
                 }
             ]
         return []
 
+    def fake_range_query(
+        _url: str,
+        query: str,
+        *_args: Any,
+        limit: int = 2000,
+        **_kwargs: Any,
+    ) -> list[dict[str, Any]]:
+        range_calls.append((query, limit))
+        return [
+            {
+                "stream": {"app": "pfsense", "security_tier": "tier_3_wan_blocked"},
+                "values": [[ns_latest, json.dumps({"hit_count": 1})]],
+            }
+        ]
+
     monkeypatch.setattr(loki_reader, "check_loki_ready", lambda _u: True)
-    monkeypatch.setattr(loki_reader, "_query_loki_range", fake_query)
+    monkeypatch.setattr(loki_reader, "_query_loki_metric_range", fake_metric_query)
+    monkeypatch.setattr(loki_reader, "_query_loki_range", fake_range_query)
 
     ov_24 = loki_reader.fetch_dashboard_overview("http://127.0.0.1:3100", hours=24)
     series_24 = ov_24["hourly_series"]
@@ -1087,8 +1147,22 @@ def test_dashboard_overview_hourly_buckets_no_wraparound_24h_and_72h(monkeypatch
     timestamps_24 = [b["timestamp"] for b in series_24]
     assert timestamps_24 == sorted(timestamps_24)
     assert len(set(timestamps_24)) == 25
-    assert series_24[-1]["tier3"] == 42
-    assert series_24[0]["tier3"] == 7
+    assert series_24[0]["tier3"] == 4200
+    assert series_24[0]["endpoint"] == 120
+    assert series_24[12]["tier3"] == 5300
+    assert series_24[12]["tier1"] == 15
+    assert series_24[12]["fritzbox"] == 8
+    assert series_24[-1]["tier3"] == 2400
+    assert series_24[-1]["tier1"] == 4
+    assert series_24[-1]["endpoint"] == 300
+    assert ov_24["kpis"]["tier3_blocks"] == sum(b["tier3"] for b in series_24) == 11900
+    assert ov_24["kpis"]["tier1_events"] == 19
+    assert ov_24["kpis"]["fritzbox_events"] == 8
+    assert ov_24["kpis"]["endpoint_events"] == 420
+    assert ov_24["kpis"]["total_events"] == 11900 + 19 + 8 + 420
+    assert ov_24["kpis"]["last_event_at"] == latest_event_dt.isoformat()
+    assert all(step == 3600 for *_rest, step in metric_calls)
+    assert len(range_calls) == 1 and range_calls[0][1] == 1
 
     ov_72 = loki_reader.fetch_dashboard_overview("http://127.0.0.1:3100", hours=72)
     series_72 = ov_72["hourly_series"]
@@ -1096,8 +1170,9 @@ def test_dashboard_overview_hourly_buckets_no_wraparound_24h_and_72h(monkeypatch
     timestamps_72 = [b["timestamp"] for b in series_72]
     assert timestamps_72 == sorted(timestamps_72)
     assert len(set(timestamps_72)) == 73
-    assert series_72[-1]["tier3"] == 42
-    assert series_72[0]["tier3"] == 11
+    assert series_72[0]["tier3"] == 1100
+    assert series_72[-1]["tier3"] == 2400
+    assert ov_72["kpis"]["tier3_blocks"] == sum(b["tier3"] for b in series_72) == 13000
 
 
 def test_discovered_devices_upgrades_ptr_source_on_dhcp_and_agent(

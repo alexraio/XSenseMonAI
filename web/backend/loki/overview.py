@@ -16,7 +16,14 @@ from typing import Any
 
 from runtime_store import RuntimeStore
 
-from .client import LokiRangeQueryFn, LokiReadyFn, check_loki_ready, query_loki_range
+from .client import (
+    LokiMetricRangeQueryFn,
+    LokiRangeQueryFn,
+    LokiReadyFn,
+    check_loki_ready,
+    query_loki_metric_range,
+    query_loki_range,
+)
 
 logger = logging.getLogger("xsensemon.loki_reader")
 
@@ -124,14 +131,16 @@ def fetch_dashboard_overview(
     hours: int = 24,
     ready_fn: LokiReadyFn = check_loki_ready,
     query_range_fn: LokiRangeQueryFn = query_loki_range,
+    query_metric_range_fn: LokiMetricRangeQueryFn = query_loki_metric_range,
 ) -> dict[str, Any]:
-    """Compute 24h KPIs and hourly bucket series from Loki without heavy log scans."""
+    """Compute KPIs and hourly bucket series using Loki metric range queries."""
     now = datetime.now(tz=UTC)
     start = now - timedelta(hours=max(1, hours))
 
     buckets: dict[str, dict[str, Any]] = {}
-    cursor = start.replace(minute=0, second=0, microsecond=0)
+    start_bucket = start.replace(minute=0, second=0, microsecond=0)
     end_bucket = now.replace(minute=0, second=0, microsecond=0)
+    cursor = start_bucket
     while cursor <= end_bucket:
         key = cursor.isoformat()
         label = cursor.strftime("%H:00") if hours <= 24 else cursor.strftime("%m-%d %H:00")
@@ -166,69 +175,100 @@ def fetch_dashboard_overview(
             "hourly_series": list(buckets.values()),
         }
 
-    latest_ts: datetime | None = None
+    # Loki `sum_over_time(...[1h])` evaluated at step `T` covers `(T - 1h, T]`,
+    # so query `[start_bucket + 1h, end_bucket + 1h]` and shift timestamps back 1h.
+    metric_start = start_bucket + timedelta(hours=1)
+    metric_end = end_bucket + timedelta(hours=1)
 
-    def _ingest_streams(streams: list[dict[str, Any]], stream_kind: str) -> None:
-        nonlocal latest_ts
-        for stream in streams:
-            labels = stream.get("stream", {})
-            tier = str(labels.get("security_tier", ""))
-            for ts_ns_str, raw_line in stream.get("values", []):
+    def _ingest_metric_series(series_list: list[dict[str, Any]], stream_kind: str) -> None:
+        for series in series_list:
+            metric = series.get("metric", {})
+            tier = str(metric.get("security_tier", "")) if isinstance(metric, dict) else ""
+            for pair in series.get("values", []):
+                if not isinstance(pair, (list, tuple)) or len(pair) < 2:
+                    continue
+                try:
+                    ts_sec = float(pair[0])
+                    hits = max(0, int(round(float(pair[1]))))
+                except (ValueError, TypeError):
+                    continue
+                if hits <= 0:
+                    continue
+
+                bucket_dt = (
+                    datetime.fromtimestamp(ts_sec, tz=UTC).replace(
+                        minute=0, second=0, microsecond=0
+                    )
+                    - timedelta(hours=1)
+                )
+                bucket_key = bucket_dt.isoformat()
+                if bucket_key not in buckets:
+                    continue
+
+                totals["total_events"] += hits
+                if stream_kind == "pfsense":
+                    if tier == "tier_1_outbound_suspicious":
+                        totals["tier1_events"] += hits
+                        buckets[bucket_key]["tier1"] += hits
+                    elif tier == "tier_2_access_and_auth":
+                        totals["tier2_events"] += hits
+                        buckets[bucket_key]["tier2"] += hits
+                    elif tier == "tier_3_wan_blocked":
+                        totals["tier3_blocks"] += hits
+                        buckets[bucket_key]["tier3"] += hits
+                elif stream_kind == "fritzbox":
+                    totals["fritzbox_events"] += hits
+                    buckets[bucket_key]["fritzbox"] += hits
+                elif stream_kind == "endpoint":
+                    totals["endpoint_events"] += hits
+                    buckets[bucket_key]["endpoint"] += hits
+
+    metric_queries = [
+        (
+            'sum by (security_tier) (sum_over_time({app="pfsense", '
+            'security_tier=~"tier_1_outbound_suspicious|tier_2_access_and_auth|tier_3_wan_blocked"} '
+            '| json hit_count="hit_count" | unwrap hit_count | __error__="" [1h]))',
+            "pfsense",
+        ),
+        (
+            'sum(sum_over_time({app="fritzbox", security_tier!="ai_report"} '
+            '| json hit_count="hit_count" | unwrap hit_count | __error__="" [1h]))',
+            "fritzbox",
+        ),
+        (
+            'sum(sum_over_time({app="endpoint_audit", security_tier!="ai_report"} '
+            '| json hit_count="hit_count" | unwrap hit_count | __error__="" [1h]))',
+            "endpoint",
+        ),
+    ]
+    for query, kind in metric_queries:
+        try:
+            series_list = query_metric_range_fn(
+                loki_url, query, metric_start, metric_end, step_seconds=3600
+            )
+            _ingest_metric_series(series_list, kind)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Loki metric query '%s' failed: %s", query, exc)
+
+    latest_ts: datetime | None = None
+    try:
+        latest_streams = query_range_fn(
+            loki_url,
+            '{app=~"pfsense|fritzbox|endpoint_audit", security_tier!~"ai_report|tier_0_dhcp_identity"}',
+            start,
+            now,
+            limit=1,
+        )
+        for stream in latest_streams:
+            for ts_ns_str, _raw_line in stream.get("values", []):
                 try:
                     ts_dt = datetime.fromtimestamp(int(ts_ns_str) / 1e9, tz=UTC)
                 except (ValueError, TypeError):
                     continue
                 if latest_ts is None or ts_dt > latest_ts:
                     latest_ts = ts_dt
-
-                try:
-                    parsed = json.loads(raw_line)
-                    if not isinstance(parsed, dict):
-                        parsed = {}
-                except json.JSONDecodeError:
-                    parsed = {}
-
-                if parsed.get("event_type") == "ai_security_report" or tier == "ai_report":
-                    continue
-
-                hits = max(1, int(parsed.get("hit_count") or 1))
-                bucket_key = ts_dt.replace(minute=0, second=0, microsecond=0).isoformat()
-                totals["total_events"] += hits
-
-                if stream_kind == "pfsense":
-                    if tier == "tier_1_outbound_suspicious":
-                        totals["tier1_events"] += hits
-                        if bucket_key in buckets:
-                            buckets[bucket_key]["tier1"] += hits
-                    elif tier == "tier_2_access_and_auth":
-                        totals["tier2_events"] += hits
-                        if bucket_key in buckets:
-                            buckets[bucket_key]["tier2"] += hits
-                    elif tier == "tier_3_wan_blocked":
-                        totals["tier3_blocks"] += hits
-                        if bucket_key in buckets:
-                            buckets[bucket_key]["tier3"] += hits
-                elif stream_kind == "fritzbox":
-                    totals["fritzbox_events"] += hits
-                    if bucket_key in buckets:
-                        buckets[bucket_key]["fritzbox"] += hits
-                elif stream_kind == "endpoint":
-                    totals["endpoint_events"] += hits
-                    if bucket_key in buckets:
-                        buckets[bucket_key]["endpoint"] += hits
-
-    queries = [
-        ('{app="pfsense", security_tier=~"tier_1_outbound_suspicious|tier_2_access_and_auth"}', "pfsense", 2000),
-        ('{app="pfsense", security_tier="tier_3_wan_blocked"}', "pfsense", 3000),
-        ('{app="fritzbox"}', "fritzbox", 1500),
-        ('{app="endpoint_audit"}', "endpoint", 1500),
-    ]
-    for query, kind, limit in queries:
-        try:
-            streams = query_range_fn(loki_url, query, start, now, limit=limit)
-            _ingest_streams(streams, kind)
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("Loki query '%s' failed: %s", query, exc)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Loki latest-event query failed: %s", exc)
 
     if latest_ts is not None:
         totals["last_event_at"] = latest_ts.isoformat()

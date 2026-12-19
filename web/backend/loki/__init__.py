@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .client import (
+    LokiMetricRangeQueryFn,
     LokiPaginatedRecordsQueryFn,
     LokiQueryError,
     LokiRangeQueryFn,
@@ -10,6 +11,7 @@ from .client import (
     LokiRecordsQueryFn,
     check_loki_ready,
     parse_loki_streams,
+    query_loki_metric_range,
     query_loki_range,
     query_loki_range_ns,
     query_loki_records,
@@ -41,6 +43,7 @@ from .rule_advisor import fetch_rule_advisor_suggestions
 
 __all__ = [
     "GeoIPBatchFn",
+    "LokiMetricRangeQueryFn",
     "LokiPaginatedRecordsQueryFn",
     "LokiQueryError",
     "LokiRangeQueryFn",
@@ -64,6 +67,7 @@ __all__ = [
     "parse_gateway_set",
     "parse_loki_streams",
     "query_event_explorer",
+    "query_loki_metric_range",
     "query_loki_range",
     "query_loki_range_ns",
     "query_loki_records",
