@@ -5,11 +5,32 @@
 
 Home and lab firewalls generate thousands of `filterlog` lines and automated Internet scan drops every day—hiding real threats like compromised IoT callbacks or lateral movement inside endless noise. **XSenseMon** pairs **Vector**, **Grafana Loki**, a **Zero-Token pre-filter**, a **Python AI Analyzer**, and a full **Web Control Plane** (`XSenseMon` + **XSenseBot**) so you know whether your network is safe, what an anomaly means, and exactly how to act—whether running 100% air-gapped on local LLMs (**LM Studio**, **Ollama**, **vLLM**) or on cloud models (**Anthropic**, **MiniMax**, **OpenRouter**, **OpenAI**) with automatic outbound data anonymization.
 
+![XSenseMon Web UI Dashboard](docs/images/dashboard-overview.jpg)
+*XSenseMon Web UI Dashboard — Security Overview, Dead Man's Switch status, 24h 3-Tier Telemetry Volume, Pipeline Hot-Reload Sync, and Recent AI Security Reports.*
+
+---
+
+## Table of Contents
+
+- [Key Capabilities](#key-capabilities)
+- [Architecture](#architecture)
+- [Quick-Start (Web UI)](#quick-start-web-ui)
+  - [Prerequisites](#prerequisites)
+  - [1. Clone and Start the Stack](#1-clone-and-start-the-stack)
+  - [2. Complete the Guided Setup Wizard](#2-complete-the-guided-setup-wizard)
+  - [3. Forward pfSense or OPNsense Syslog](#3-forward-pfsense-or-opnsense-syslog)
+- [Optional Modules and Integrations](#optional-modules-and-integrations)
+- [LLM Recommendations](#llm-recommendations)
+- [Roadmap](#roadmap)
+- [Troubleshooting](#troubleshooting)
+- [Development, Testing, and Knowledge Base](#development-testing-and-knowledge-base)
+- [License](#license)
+
 ---
 
 ## Key Capabilities
 
-- **Web Control Plane & XSenseBot (`web/`)**: FastAPI + React 19 / TypeScript UI (`:8080` HTTP / `:8443` self-signed HTTPS) with a guided setup wizard, contextual inline tooltips, live config hot-reload (no `/var/run/docker.sock` mount), Single-Writer SQLite store, and **XSenseBot**—a floating, read-only AI SOC assistant with SSE streaming and object context attachments.
+- **Web Control Plane & XSenseBot (`web/`)**: FastAPI + React 19 / TypeScript UI (`:8080` HTTP / `:8443` self-signed HTTPS) featuring **Dashboard**, **Network Inventory**, **Reports**, **Rules** (**Rule Advisor** with JSON rules export/import), and **Settings**, plus a guided setup wizard, contextual inline tooltips, live config hot-reload (no `/var/run/docker.sock` mount), Single-Writer SQLite store, and **XSenseBot**—a floating, read-only AI SOC assistant with SSE streaming and object context attachments.
 - **3-Tier Hybrid Monitoring & Zero-Token Pre-Filter**:
   - 🔴 **Tier 1 (`tier_1_outbound_suspicious`)**: Captures 100% of blocked outbound (`LAN/VLAN -> WAN`) connections, non-standard outbound ports, and blocked inter-VLAN lateral movement.
   - 🟠 **Tier 2 (`tier_2_access_and_auth`)**: Captures 100% of firewall authentication events (`sshd`, WebGUI, OpenVPN, WireGuard, IPsec) and inbound WAN `pass` flows.
@@ -42,7 +63,7 @@ flowchart LR
 
 ---
 
-## Quick-Start (Web UI — Zero Config)
+## Quick-Start (Web UI)
 
 ### Prerequisites
 
@@ -51,11 +72,12 @@ flowchart LR
 - An AI backend: local (**LM Studio** v0.3+ or **Ollama**) or cloud (**MiniMax**, **Anthropic**, **OpenRouter**, or **OpenAI**).
 - *(Optional)* A **Telegram Bot Token** (`@BotFather`) or **SMTP server** for external notifications—all reports are always accessible in the Web UI.
 
-### 1. Start the Stack
+### 1. Clone and Start the Stack
 
-No `.env` file is required. Launch all services with one command:
+No `.env` file is required. Clone the repository and launch all services:
 
 ```bash
+git clone https://github.com/alexraio/XSenseMonAI.git && cd XSenseMonAI
 docker compose up -d
 ```
 
@@ -63,12 +85,13 @@ docker compose up -d
 
 Open **`http://<DOCKER_HOST_IP>:8080`** (or **`https://<DOCKER_HOST_IP>:8443`** with the auto-generated self-signed TLS certificate) in your browser:
 
-1. **Admin Bootstrap**: Create your local administrator account (or restore an existing `.xsb` encrypted backup). If a legacy `.env` file is present, you can import it in one click.
-2. **Router & Topology Auto-Discovery**: Configure pfSense/OPNsense syslog (including passive topology discovery and **Behind Upstream Router / Double-NAT** mode) or probe an AVM FRITZ!Box over TR-064.
+1. **Admin Bootstrap & Welcome**: Create your local administrator account (or restore an existing `.xsb` encrypted backup), then optionally import a legacy `.env` file in one click.
+2. **Router & Network Auto-Discovery**: Configure pfSense/OPNsense syslog (including passive topology discovery and **Behind Upstream Router / Double-NAT** mode) or probe an AVM FRITZ!Box over TR-064.
 3. **AI Engine Auto-Discovery**: Auto-detect local **Ollama** (`11434`) / **LM Studio** (`1234`) models or validate cloud credentials (with **Cloud Data Anonymization** enabled by default).
-4. **Notifications & Smoke Test**: Optionally configure Telegram and/or SMTP Email alerts, apply settings with zero-restart hot-reload, and run the built-in pipeline verification.
+4. **Notifications**: Optionally configure Telegram (with `/start` `chat_id` auto-discovery) and/or SMTP Email alerts.
+5. **Review, Apply & Smoke Test**: Apply settings with zero-restart hot-reload and run the built-in pipeline verification.
 
-### 3. Forward pfSense / OPNsense Syslog
+### 3. Forward pfSense or OPNsense Syslog
 
 1. In the firewall WebGUI, go to **Status → System Logs → Settings → Remote Logging Options**.
 2. Enable **Remote Logging**, set **Source Address** to `LAN` (or an interface reaching the Docker host), **IP Protocol** to `IPv4`, and **Remote log servers** to `<DOCKER_HOST_IP>:5140` (e.g., `192.168.1.20:5140`).
@@ -94,11 +117,11 @@ For manual variable overrides, inspect [`.env.example`](.env.example) or follow 
 
 ---
 
-## Optional Modules & Integrations
+## Optional Modules and Integrations
 
 - **AVM FRITZ!Box Standalone (`ROUTER_SOURCE=fritzbox`)**: Polls official FRITZ!OS TR-064 APIs (`49443`/`49000`) for multi-language event logs (`DE`/`IT`/`EN`), unknown device joins, port-forwarding/UPnP/DMZ exposure diffs, and sustained upload spikes—without modifying FRITZ!OS. See [`wiki/runbooks/fritzbox-setup-and-testing.md`](wiki/runbooks/fritzbox-setup-and-testing.md) and [`wiki/components/fritzbox-monitoring.md`](wiki/components/fritzbox-monitoring.md).
 - **Cross-Platform Endpoint Auditing Agent (`agent/`)**: Pure-Go (`CGO_ENABLED=0`) static binary for **macOS**, **Linux**, **Windows**, and **QNAP NAS** with `balanced`/`minimal` privacy profiles and circular disk buffering. Generate tokens and copy per-OS install commands directly from Web UI **`/network`** to unlock Zero-Token firewall↔process attribution. See [`agent/README.md`](agent/README.md).
-- **Existing Grafana Server (Optional)**: Add Loki (`http://<DOCKER_HOST_IP>:3100`) as a Grafana Data Source and import [`config/grafana/dashboard-pfsense.json`](config/grafana/dashboard-pfsense.json) or [`config/grafana/dashboard-fritzbox.json`](config/grafana/dashboard-fritzbox.json). See [`wiki/components/loki-and-grafana.md`](wiki/components/loki-and-grafana.md).
+- **Existing Grafana Server (Optional)**: Add Loki (`http://<DOCKER_HOST_IP>:3100`) as a Grafana Data Source and import [`config/grafana/dashboard-pfsense.json`](config/grafana/dashboard-pfsense.json), [`config/grafana/dashboard-fritzbox.json`](config/grafana/dashboard-fritzbox.json), or [`config/grafana/dashboard-endpoints.json`](config/grafana/dashboard-endpoints.json). See [`wiki/components/loki-and-grafana.md`](wiki/components/loki-and-grafana.md).
 
 ---
 
@@ -130,20 +153,23 @@ For manual variable overrides, inspect [`.env.example`](.env.example) or follow 
 
 ---
 
-## Development, Testing & Knowledge Base
+## Development, Testing, and Knowledge Base
 
 ```bash
-# Python environment, linter, typechecker, and backend/wiki test suite (169 tests)
+# Python environment, linter, typechecker, and backend/wiki test suite
 uv sync --extra dev
 uv run ruff check .
 uv run pyright
 uv run pytest -q
 
-# Frontend typecheck, Vitest suite (25 tests), and production build
+# Frontend typecheck, Vitest suite, and production build
 cd web/frontend && npm run typecheck && npm run test && npm run build
+
+# Go Endpoint Agent vet and unit tests
+cd agent && CGO_ENABLED=0 go vet ./... && CGO_ENABLED=0 go test ./...
 ```
 
-GitHub Actions (`.github/workflows/ci.yml`) runs `ruff`, `pyright`, `pytest`, frontend `typecheck`/`test`/`build`, Vector VRL validation (`timberio/vector:0.39.0-alpine`), and Docker image builds on every push and pull request. Architectural history, component specs, and operational runbooks are maintained in the repository's Karpathy/OKF Knowledge Base under [`wiki/index.md`](wiki/index.md).
+GitHub Actions (`.github/workflows/ci.yml`) runs `ruff`, `pyright`, `pytest`, frontend `typecheck`/`test`/`build`, Vector VRL validation (`timberio/vector:0.39.0-alpine`), Docker image builds (including the QNAP endpoint agent container), and Go Endpoint Agent `vet`/`test`/5-target static cross-compilation on every push and pull request. Architectural history, component specs, and operational runbooks are maintained in the repository's Karpathy/OKF Knowledge Base under [`wiki/index.md`](wiki/index.md).
 
 ## License
 
