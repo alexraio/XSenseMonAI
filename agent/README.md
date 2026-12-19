@@ -167,7 +167,18 @@ No Go compilation needed on your workstation — QNAP builds and runs the contai
      --vector-url http://192.168.1.10:5142/v1/events \
      --token "<YOUR_TOKEN>"
    ```
-3. The script persists binary + `agent.yaml` + state under `/share/CACHEDEV1_DATA/.pfsensemon-agent` (survives QTS firmware updates) and prints the one-line command to add to `autorun.sh` for reboot persistence.
+3. The script persists binary + `agent.yaml` + state under `/share/CACHEDEV1_DATA/.pfsensemon-agent` (survives QTS firmware updates) and performs an atomic binary replacement when upgrading an existing install.
+4. **Automatic Entware Boot Integration**: If Entware (`/opt/etc/init.d/rc.unslung`) is installed, the installer automatically creates `/opt/etc/init.d/S99pfsensemon-agent` for boot auto-start and clean `SIGTERM` shutdown (no `autorun.sh` flash mount or QTS Security Center warning required):
+   ```bash
+   /opt/etc/init.d/S99pfsensemon-agent status
+   /opt/etc/init.d/S99pfsensemon-agent restart
+   /opt/etc/init.d/S99pfsensemon-agent stop
+   ```
+   If Entware is not installed, it starts the agent detached without relying on `nohup`, verifies startup liveness, and prints the fallback `autorun.sh` line.
+5. **Uninstall** (stops the agent and removes the binary and Entware init script while preserving `agent.yaml` and `state/`):
+   ```bash
+   ./install-native.sh --uninstall
+   ```
 
 ---
 

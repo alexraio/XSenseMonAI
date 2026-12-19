@@ -778,9 +778,186 @@ def test_agent_install_scripts_syntax_and_templates_valid() -> None:
     assert "network_mode: host" in qnap_compose
     assert "pid: host" in qnap_compose
 
+    qnap_native_path = install_dir / "qnap" / "install-native.sh"
+    qnap_native = qnap_native_path.read_text(encoding="utf-8")
+    assert "nohup" not in qnap_native
+    assert "trap '' HUP" in qnap_native
+    assert "kill -0" in qnap_native
+
+    dir_proc = subprocess.run(
+        ["bash", str(qnap_native_path), "--binary", str(install_dir)],
+        capture_output=True,
+        text=True,
+    )
+    assert dir_proc.returncode != 0
+    assert "is a directory" in dir_proc.stderr
+
+    missing_proc = subprocess.run(
+        ["bash", str(qnap_native_path), "--binary", str(install_dir / "nonexistent-agent-binary")],
+        capture_output=True,
+        text=True,
+    )
+    assert missing_proc.returncode != 0
+    assert "file not found" in missing_proc.stderr
+
     ps1_text = (install_dir / "windows" / "install.ps1").read_text(encoding="utf-8")
     assert "#Requires -RunAsAdministrator" in ps1_text
     assert r"NT AUTHORITY\SYSTEM" in ps1_text
+
+
+def test_qnap_native_installer_entware_lifecycle(tmp_path: Path) -> None:
+    """Validate QNAP native installer Entware init script lifecycle, upgrade, fallback, and uninstall."""
+    import contextlib
+    import os
+    import signal
+    import subprocess
+    import time
+
+    script_path = REPO_ROOT / "agent" / "install" / "qnap" / "install-native.sh"
+    mock_bin = tmp_path / "pfsensemon-agent-linux-amd64"
+    mock_bin.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8")
+    mock_bin.chmod(0o755)
+
+    entware_dir = tmp_path / "entware-init"
+    entware_dir.mkdir()
+    rc_unslung = entware_dir / "rc.unslung"
+    rc_unslung.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    rc_unslung.chmod(0o755)
+
+    install_dir = tmp_path / "agent-install"
+    pid_file = install_dir / "pfsensemon-agent.pid"
+    svc_path = entware_dir / "S99pfsensemon-agent"
+    env = {**os.environ, "PFSENSEMON_ENTWARE_INIT_DIR": str(entware_dir)}
+
+    def _cleanup_pid(pf: Path) -> None:
+        if pf.exists():
+            raw = pf.read_text(encoding="utf-8").strip()
+            if raw.isdigit():
+                with contextlib.suppress(OSError):
+                    os.kill(int(raw), signal.SIGKILL)
+
+    def _is_alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
+    try:
+        # 1. Install with Entware present
+        proc = subprocess.run(
+            [
+                "bash",
+                str(script_path),
+                "--binary",
+                str(mock_bin),
+                "--dir",
+                str(install_dir),
+                "--vector-url",
+                "http://192.0.2.10:5142/v1/events",
+                "--token",
+                "test-token",
+                "--profile",
+                "balanced",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0, proc.stderr + proc.stdout
+        assert svc_path.exists()
+        assert os.access(svc_path, os.X_OK)
+        svc_text = svc_path.read_text(encoding="utf-8")
+        assert "nohup" not in svc_text
+
+        sh_check = subprocess.run(["sh", "-n", str(svc_path)], capture_output=True, text=True)
+        assert sh_check.returncode == 0, sh_check.stderr
+
+        # 2. Check status & record pid1
+        status1 = subprocess.run([str(svc_path), "status"], capture_output=True, text=True)
+        assert status1.returncode == 0, status1.stdout + status1.stderr
+        assert "is running" in status1.stdout
+        pid1 = int(pid_file.read_text(encoding="utf-8").strip())
+        assert _is_alive(pid1)
+
+        # 3. Idempotent start keeps pid1
+        start_again = subprocess.run([str(svc_path), "start"], capture_output=True, text=True)
+        assert start_again.returncode == 0, start_again.stdout + start_again.stderr
+        assert "already running" in start_again.stdout
+        assert int(pid_file.read_text(encoding="utf-8").strip()) == pid1
+
+        # 4. Restart replaces pid1 with pid2
+        restart = subprocess.run([str(svc_path), "restart"], capture_output=True, text=True)
+        assert restart.returncode == 0, restart.stdout + restart.stderr
+        status2 = subprocess.run([str(svc_path), "status"], capture_output=True, text=True)
+        assert status2.returncode == 0
+        pid2 = int(pid_file.read_text(encoding="utf-8").strip())
+        assert pid2 != pid1
+        assert _is_alive(pid2)
+
+        # 5. Uninstall removes service & binary while preserving agent.yaml
+        uninstall = subprocess.run(
+            ["bash", str(script_path), "--uninstall", "--dir", str(install_dir)],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert uninstall.returncode == 0, uninstall.stderr + uninstall.stdout
+        assert not svc_path.exists()
+        assert not (install_dir / "pfsensemon-agent").exists()
+        assert (install_dir / "agent.yaml").exists()
+        for _ in range(10):
+            if not _is_alive(pid2):
+                break
+            time.sleep(0.1)
+        assert not _is_alive(pid2)
+    finally:
+        _cleanup_pid(pid_file)
+
+    # 6. Non-Entware fallback starts detached, writes PID file, prints autorun hint, and uninstalls cleanly
+    fallback_dir = tmp_path / "fallback-install"
+    fallback_pid_file = fallback_dir / "pfsensemon-agent.pid"
+    missing_entware_env = {**os.environ, "PFSENSEMON_ENTWARE_INIT_DIR": str(tmp_path / "no-entware")}
+    try:
+        fb_install = subprocess.run(
+            [
+                "bash",
+                str(script_path),
+                "--binary",
+                str(mock_bin),
+                "--dir",
+                str(fallback_dir),
+                "--vector-url",
+                "http://192.0.2.10:5142/v1/events",
+                "--token",
+                "test-token",
+            ],
+            env=missing_entware_env,
+            capture_output=True,
+            text=True,
+        )
+        assert fb_install.returncode == 0, fb_install.stderr + fb_install.stdout
+        assert "autorun.sh" in fb_install.stdout
+        fb_pid = int(fallback_pid_file.read_text(encoding="utf-8").strip())
+        assert _is_alive(fb_pid)
+
+        fb_uninstall = subprocess.run(
+            ["bash", str(script_path), "--uninstall", "--dir", str(fallback_dir)],
+            env=missing_entware_env,
+            capture_output=True,
+            text=True,
+        )
+        assert fb_uninstall.returncode == 0, fb_uninstall.stderr + fb_uninstall.stdout
+        assert not fallback_pid_file.exists()
+        assert not (fallback_dir / "pfsensemon-agent").exists()
+        assert (fallback_dir / "agent.yaml").exists()
+        for _ in range(10):
+            if not _is_alive(fb_pid):
+                break
+            time.sleep(0.1)
+        assert not _is_alive(fb_pid)
+    finally:
+        _cleanup_pid(fallback_pid_file)
 
 
 

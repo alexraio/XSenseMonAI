@@ -240,3 +240,21 @@ This file is the rolling chronological log (`log.md`) defined by the [LLM Wiki P
   2. **Loki Metric Range Helper ([`client.py`](../web/backend/loki/client.py), [`__init__.py`](../web/backend/loki/__init__.py), [`loki_reader.py`](../web/backend/loki_reader.py))**: Added `LokiMetricRangeQueryFn`, `query_loki_metric_range()`, and the `_query_loki_metric_range` facade wrapper for `/loki/api/v1/query_range` matrix queries.
   3. **Full-Window Hourly Aggregation ([`overview.py`](../web/backend/loki/overview.py))**: Replaced raw log scans in `fetch_dashboard_overview()` with three `sum_over_time(... | json hit_count="hit_count" | unwrap hit_count | __error__="" [1h])` metric range queries (`step=3600`, shifting step timestamps back 1h to match Loki's `(T - 1h, T]` window) plus a single `limit=1` backward log query for `last_event_at`.
   4. **Verification**: Updated [`tests/test_web_ui_m2.py`](../tests/test_web_ui_m2.py) to verify high-volume 24h/72h bucket totals, `(T - 1h, T]` step alignment, FRITZ!Box/Endpoint series, and `last_event_at`, and smoke-tested live against local Loki 3.0.0.
+
+---
+
+## [2026-12-19] fix | Removed `nohup` Dependency and Added Startup Liveness Check in QNAP Native Installer
+
+- Fixed silent startup failure of [`agent/install/qnap/install-native.sh`](../agent/install/qnap/install-native.sh) on QNAP QTS environments where `nohup` is absent from BusyBox:
+  1. **Root Cause**: `install-native.sh` launched `pfsensemon-agent` via `nohup ... > agent.log 2>&1 &` and printed success immediately without checking process liveness, masking `nohup: command not found` inside `agent.log`.
+  2. **Installer Hardening ([`agent/install/qnap/install-native.sh`](../agent/install/qnap/install-native.sh))**: Replaced `nohup` with POSIX/bash SIGHUP-ignored background execution (`( trap '' HUP; exec ... </dev/null >> "$LOG_PATH" 2>&1 ) &` + `disown`), added a 1-second `kill -0` startup liveness check printing the last 20 log lines on early exit, switched binary installation to atomic `cp` + `chmod` + `mv -f` (avoiding `ETXTBSY` during upgrades), and separated missing-file vs. directory error diagnostics for `--binary`. Updated the printed `autorun.sh` snippet accordingly.
+  3. **Verification ([`tests/test_endpoint_correlation.py`](../tests/test_endpoint_correlation.py))**: Added regression assertions ensuring `install-native.sh` does not reference `nohup`, uses `trap '' HUP` and `kill -0`, and distinguishes directory vs. missing-file `--binary` errors. Verified with `bash -n`, `uv run pytest tests/test_endpoint_correlation.py -q`, and `uv run ruff check tests/test_endpoint_correlation.py`.
+
+---
+
+## [2026-12-19] feat | Automatic Entware Service Management & Uninstall in QNAP Native Installer
+
+- Extended [`agent/install/qnap/install-native.sh`](../agent/install/qnap/install-native.sh) to integrate natively with Entware (`/opt/etc/init.d/rc.unslung`) instead of requiring `autorun.sh` flash partition edits:
+  1. **Automatic Entware Init Script (`S99pfsensemon-agent`)**: Detects Entware (`${ENTWARE_INIT_DIR}/rc.unslung`, overridable via `PFSENSEMON_ENTWARE_INIT_DIR` for tests) and installs a POSIX `/bin/sh` service script supporting `start`, `stop`, `restart`, and `status` with PID-file tracking, `/proc/<pid>/cmdline` validation, `trap '' HUP` backgrounding, 1-second startup liveness verification, and graceful `SIGTERM` shutdown with `kill -9` fallback.
+  2. **Upgrade & `--uninstall` Safety**: Added `stop_unmanaged_instance()` to stop previously running processes (with or without PID files via `/proc`) prior to atomic binary replacement, plus `--uninstall` to stop the service and remove the binary and Entware init script while preserving `agent.yaml` and `state/`. Retains the non-Entware detached fallback with `autorun.sh` instructions when `rc.unslung` is absent.
+  3. **Docs & Verification**: Updated [`agent/README.md`](../agent/README.md) and [`wiki/components/endpoint-agent.md`](components/endpoint-agent.md), added end-to-end Entware lifecycle and non-Entware fallback tests in [`tests/test_endpoint_correlation.py`](../tests/test_endpoint_correlation.py), and verified with `bash -n`, `sh -n`, `pytest`, and `ruff`.
