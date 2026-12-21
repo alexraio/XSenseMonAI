@@ -590,6 +590,7 @@ The goal is a truly standalone, single-file `docker-compose.yml` deployment (dow
 - **Migrating an existing `pfsensemon_*` deployment**: Export an encrypted `.xsb` backup from the Web UI before switching; deploy standalone `name: xsensemon`; restore via the bootstrap DR flow. Historical Loki logs and Vector checkpoints are not transferred; keep the old `pfsensemon_*` volumes for several days before deleting them.
 - **First-time GHCR visibility**: GHCR defaults newly pushed packages to **Private**. After the first `v0.1.0` tag push, the repository owner must manually switch visibility to **Public** and link all 4 packages (`xsensemon-web`, `xsensemon-analyzer`, `xsensemon-fritzbox-collector`, `xsensemon-loki`) to `alexraio/XSenseMonAI` in GitHub Package settings.
 - **Explicit confirmation gates**: Creating/pushing `v0.1.0`, any `git push`, and stopping the currently running local `pfsensemon` stack during verification require explicit user confirmation.
+- **Implementation plan**: Detailed phased plan (Slices S1–S5) tracked in [`docs/plans/standalone-compose-distribution.md`](docs/plans/standalone-compose-distribution.md).
 
 
 
