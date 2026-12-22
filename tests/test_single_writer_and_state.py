@@ -584,7 +584,7 @@ def test_docker_compose_standalone_and_dev_split_invariants() -> None:
         assert mount in dev_override
 
     # Dockerfile invariants
-    assert "FROM grafana/loki:3.0.0" in loki_dockerfile
+    assert "FROM grafana/loki:3.6.24" in loki_dockerfile
     assert "COPY loki-config.yaml /etc/loki/local-config.yaml" in loki_dockerfile
     assert "FROM --platform=$BUILDPLATFORM node:22-alpine AS frontend-builder" in web_dockerfile
 

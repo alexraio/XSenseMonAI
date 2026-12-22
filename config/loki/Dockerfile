@@ -1,4 +1,4 @@
-FROM grafana/loki:3.0.0
+FROM grafana/loki:3.6.24
 
 COPY loki-config.yaml /etc/loki/local-config.yaml
 

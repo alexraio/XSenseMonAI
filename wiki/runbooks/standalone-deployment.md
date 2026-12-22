@@ -36,7 +36,7 @@ Multi-arch images (`linux/amd64` + `linux/arm64`) are published to **GitHub Cont
 | `web` | `ghcr.io/alexraio/xsensemon-web:${XSENSEMON_VERSION:-latest}` |
 | `analyzer` | `ghcr.io/alexraio/xsensemon-analyzer:${XSENSEMON_VERSION:-latest}` |
 | `fritzbox-collector` | `ghcr.io/alexraio/xsensemon-fritzbox-collector:${XSENSEMON_VERSION:-latest}` |
-| `loki` | `ghcr.io/alexraio/xsensemon-loki:${XSENSEMON_VERSION:-latest}` *(wraps `grafana/loki:3.0.0` with baked `loki-config.yaml`)* |
+| `loki` | `ghcr.io/alexraio/xsensemon-loki:${XSENSEMON_VERSION:-latest}` *(wraps `grafana/loki:3.6.24` with baked `loki-config.yaml`)* |
 | `vector` | `timberio/vector:0.39.0-alpine` *(Docker Hub)* |
 
 > **Tag Policy**: Release `vX.Y.Z` publishes `X.Y.Z`, `X.Y`, and `latest` (no bare major tag `0`). The repository `docker-compose.yml` defaults to `${XSENSEMON_VERSION:-latest}`; each GitHub Release attaches a version-pinned `docker-compose.yml` defaulting to `${XSENSEMON_VERSION:-X.Y.Z}`.
