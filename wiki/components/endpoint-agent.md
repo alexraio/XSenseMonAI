@@ -10,7 +10,7 @@ tags:
   - linux
   - qnap
   - privacy
-timestamp: 2026-12-22T09:50:00Z
+timestamp: 2026-12-22T12:40:00Z
 ---
 
 # Cross-Platform Go Endpoint Agent (`xsensemon-agent`)
@@ -29,6 +29,8 @@ Located under [`agent/`](../../agent/README.md), `xsensemon-agent` is a pure-Go 
    - `privacy_profile: minimal`: strips `cmdline` completely (`""`) and drops routine outbound sockets on standard ports (`53,80,123,443,465,587,853,993,1194,51820`) while keeping uncommon outbound ports and `LISTEN` sockets.
 3. **Offline Resilience (`agent/internal/buffer/disk_queue.go`, `agent/internal/shipper/vector_http.go`)**:
    - Bounded circular NDJSON queue (`buffer_max_mb: 50` default) retains events across sleep, network outages, or Vector restarts, draining queued batches first upon reconnection using `Authorization: Bearer <token>` and `Content-Encoding: gzip`.
+4. **Distribution (`.github/workflows/release.yml`, `agent/build.sh`)**:
+   - Prebuilt static binaries for all 5 targets plus `SHA256SUMS` are published on GitHub Releases for every `v*.*.*` tag (preferred install path); `./agent/build.sh` remains available as an optional local source build. Installer scripts are fetched from the matching tag (Linux and macOS require their sibling `.service`/`.plist` file). QNAP Container Station still builds locally via `agent/Dockerfile.qnap`.
 
 ## Related Pages
 

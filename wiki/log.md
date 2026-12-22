@@ -301,3 +301,11 @@ This file is the rolling chronological log (`log.md`) defined by the [LLM Wiki P
   - **Static Go Healthcheck ([`config/loki/healthcheck.go`](../config/loki/healthcheck.go), [`config/loki/Dockerfile`](../config/loki/Dockerfile))**: Added a two-stage build using `golang:1.26-alpine` (`CGO_ENABLED=0`, cross-compiled with `TARGETOS`/`TARGETARCH`, `-trimpath -ldflags="-s -w"`) producing `/usr/local/bin/healthcheck` inside the distroless `grafana/loki:3.6.24` image to probe `http://127.0.0.1:3100/ready` (3s timeout, HTTP 200 required).
   - **Compose & Tests ([`docker-compose.yml`](../docker-compose.yml), [`tests/test_single_writer_and_state.py`](../tests/test_single_writer_and_state.py))**: Switched `services.loki.healthcheck` from `CMD-SHELL` + `wget` to `["CMD", "/usr/local/bin/healthcheck"]` with `start_period: 20s`, and added invariant assertions preventing `wget` regression.
   - **Wiki ([`wiki/components/loki-and-grafana.md`](components/loki-and-grafana.md))**: Documented the baked static healthcheck binary.
+
+---
+
+## [2026-12-22] docs | Streamline agent README around GitHub Release binaries
+
+- Rewrote [`agent/README.md`](../agent/README.md) as a concise operator guide prioritizing prebuilt binaries and `SHA256SUMS` from GitHub Releases over local compilation (`./agent/build.sh` kept as optional source build) and token management via Web UI `/network`.
+- Documented per-tag installer downloads including required sibling unit/plist files for Linux (`xsensemon-agent.service`) and macOS (`com.xsensemon.agent.plist`), upgrade/token-rotation steps, and trimmed outdated `.env`/`docker compose up --build` setup instructions.
+- Updated [`wiki/components/endpoint-agent.md`](components/endpoint-agent.md) with a Distribution section and refreshed [`wiki/index.md`](index.md) to include Windows and GitHub Releases distribution.
