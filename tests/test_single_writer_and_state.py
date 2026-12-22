@@ -11,6 +11,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+import yaml
 from backend.app import create_app
 from backend.internal_app import create_internal_app
 from fastapi.testclient import TestClient
@@ -586,3 +587,63 @@ def test_docker_compose_standalone_and_dev_split_invariants() -> None:
     assert "FROM grafana/loki:3.0.0" in loki_dockerfile
     assert "COPY loki-config.yaml /etc/loki/local-config.yaml" in loki_dockerfile
     assert "FROM --platform=$BUILDPLATFORM node:22-alpine AS frontend-builder" in web_dockerfile
+
+
+def test_release_workflow_invariants() -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    ci_doc = yaml.safe_load((repo_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    rel_doc = yaml.safe_load((repo_root / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))
+
+    # PyYAML parses unquoted `on:` as boolean True.
+    ci_on = ci_doc.get("on") if "on" in ci_doc else ci_doc.get(True)
+    assert isinstance(ci_on, dict) and "workflow_call" in ci_on
+
+    rel_on = rel_doc.get("on") if "on" in rel_doc else rel_doc.get(True)
+    assert rel_on["push"]["tags"] == ["v*.*.*"]
+
+    jobs = rel_doc["jobs"]
+    assert jobs["ci"]["uses"] == "./.github/workflows/ci.yml"
+
+    images_job = jobs["images"]
+    assert images_job["needs"] == ["ci"]
+    matrix_entries = {e["name"]: e for e in images_job["strategy"]["matrix"]["include"]}
+    assert set(matrix_entries) == {"web", "analyzer", "fritzbox-collector", "loki"}
+    assert matrix_entries["loki"] == {
+        "name": "loki",
+        "context": "config/loki",
+        "dockerfile": "config/loki/Dockerfile",
+    }
+
+    steps = images_job["steps"]
+    meta_step = next(s for s in steps if s.get("uses", "").startswith("docker/metadata-action@"))
+    tags_block = meta_step["with"]["tags"]
+    assert "type=semver,pattern={{version}}" in tags_block
+    assert "type=semver,pattern={{major}}.{{minor}}" in tags_block
+    assert "type=raw,value=latest" in tags_block
+    assert "pattern={{major}}\n" not in tags_block
+    assert not tags_block.strip().endswith("pattern={{major}}")
+
+    trivy_step = next(s for s in steps if s.get("uses", "").startswith("aquasecurity/trivy-action@"))
+    assert trivy_step["with"]["severity"] == "CRITICAL"
+    assert str(trivy_step["with"]["exit-code"]) == "1"
+    assert trivy_step["with"]["ignore-unfixed"] is True
+
+    push_step = next(
+        s for s in steps if s.get("uses", "").startswith("docker/build-push-action@") and s.get("with", {}).get("push")
+    )
+    assert push_step["with"]["platforms"] == "linux/amd64,linux/arm64"
+    assert push_step["with"]["sbom"] is True
+    assert push_step["with"]["provenance"] == "mode=max"
+
+    release_step = next(s for s in jobs["release"]["steps"] if s.get("uses", "").startswith("softprops/action-gh-release@"))
+    attached = {line.strip() for line in release_step["with"]["files"].splitlines() if line.strip()}
+    assert attached == {
+        "release-assets/docker-compose.yml",
+        "release-assets/dashboard-pfsense.json",
+        "release-assets/pfsensemon-agent-darwin-arm64",
+        "release-assets/pfsensemon-agent-darwin-amd64",
+        "release-assets/pfsensemon-agent-linux-amd64",
+        "release-assets/pfsensemon-agent-linux-arm64",
+        "release-assets/pfsensemon-agent-windows-amd64.exe",
+        "release-assets/SHA256SUMS",
+    }

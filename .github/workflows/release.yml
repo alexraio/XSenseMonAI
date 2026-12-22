@@ -1,0 +1,175 @@
+name: Release — Multi-Arch GHCR Images & Assets
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: Run CI Checks
+    uses: ./.github/workflows/ci.yml
+
+  images:
+    name: Build, Scan & Push (${{ matrix.name }})
+    needs: [ci]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: web
+            context: "."
+            dockerfile: web/Dockerfile
+          - name: analyzer
+            context: "."
+            dockerfile: analyzer/Dockerfile
+          - name: fritzbox-collector
+            context: "."
+            dockerfile: fritzbox-collector/Dockerfile
+          - name: loki
+            context: config/loki
+            dockerfile: config/loki/Dockerfile
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/xsensemon-${{ matrix.name }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+
+      - name: Build linux/amd64 image for Trivy scan
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          load: true
+          tags: xsensemon-${{ matrix.name }}:trivy-scan
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+      - name: Run Trivy vulnerability scan (CRITICAL gate)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: xsensemon-${{ matrix.name }}:trivy-scan
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL
+
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          sbom: true
+          provenance: mode=max
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+  agent:
+    name: Build Endpoint Agent Binaries
+    needs: [ci]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.22
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache-dependency-path: agent/go.mod
+
+      - name: Build static agent binaries (5 targets)
+        run: ./agent/build.sh
+
+      - name: Upload agent binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: pfsensemon-agent-binaries
+          path: agent/dist/pfsensemon-agent-*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [images, agent]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download agent binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: pfsensemon-agent-binaries
+          path: release-assets
+
+      - name: Assemble and verify release assets
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          sed "s/\${XSENSEMON_VERSION:-latest}/\${XSENSEMON_VERSION:-${VERSION}}/g" \
+            docker-compose.yml > release-assets/docker-compose.yml
+          grep -q "\${XSENSEMON_VERSION:-${VERSION}}" release-assets/docker-compose.yml
+          if grep -q "\${XSENSEMON_VERSION:-latest}" release-assets/docker-compose.yml; then
+            echo "Error: unpinned XSENSEMON_VERSION:-latest remains in release-assets/docker-compose.yml" >&2
+            exit 1
+          fi
+          docker compose -f release-assets/docker-compose.yml config -q
+          cp config/grafana/dashboard-pfsense.json release-assets/dashboard-pfsense.json
+          (cd release-assets && sha256sum * > SHA256SUMS)
+          ls -lh release-assets/
+          cat release-assets/SHA256SUMS
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/docker-compose.yml
+            release-assets/dashboard-pfsense.json
+            release-assets/pfsensemon-agent-darwin-arm64
+            release-assets/pfsensemon-agent-darwin-amd64
+            release-assets/pfsensemon-agent-linux-amd64
+            release-assets/pfsensemon-agent-linux-arm64
+            release-assets/pfsensemon-agent-windows-amd64.exe
+            release-assets/SHA256SUMS
