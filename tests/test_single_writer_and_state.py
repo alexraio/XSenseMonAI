@@ -547,3 +547,42 @@ def test_worker_runtime_store_protocol_parity(tmp_path: Path) -> None:
                 )
     finally:
         client.close()
+
+
+def test_docker_compose_standalone_and_dev_split_invariants() -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    standalone = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+    dev_override = (repo_root / "docker-compose.dev.yml").read_text(encoding="utf-8")
+    loki_dockerfile = (repo_root / "config" / "loki" / "Dockerfile").read_text(encoding="utf-8")
+    web_dockerfile = (repo_root / "web" / "Dockerfile").read_text(encoding="utf-8")
+
+    # Standalone compose invariants
+    assert "name: xsensemon" in standalone
+    assert "\n    build:" not in standalone
+    assert "\n    env_file:" not in standalone
+    assert "      - ./" not in standalone
+    for svc in ("loki", "web", "analyzer", "fritzbox-collector"):
+        assert f"image: ghcr.io/alexraio/xsensemon-{svc}:${{XSENSEMON_VERSION:-latest}}" in standalone
+    assert '"${LOKI_BIND:-127.0.0.1}:${LOKI_HTTP_PORT:-3100}:3100"' in standalone
+    assert "analyzer_state" not in standalone
+    assert "fritzbox_state" not in standalone
+    assert "LEGACY_ANALYZER_STATE_DIR" not in standalone
+    assert "LEGACY_FRITZBOX_STATE_DIR" not in standalone
+
+    # Dev override invariants
+    for svc in ("loki", "web", "analyzer", "fritzbox-collector"):
+        assert f"\n  {svc}:\n" in dev_override
+    assert dev_override.count("\n    build:") == 4
+    assert dev_override.count("\n    env_file:") == 3
+    for mount in (
+        "./config:/app/config",
+        "./analyzer/src:/app/src:ro",
+        "./shared/runtime_store:/app/shared/runtime_store:ro",
+        "./scripts:/app/scripts:ro",
+    ):
+        assert mount in dev_override
+
+    # Dockerfile invariants
+    assert "FROM grafana/loki:3.0.0" in loki_dockerfile
+    assert "COPY loki-config.yaml /etc/loki/local-config.yaml" in loki_dockerfile
+    assert "FROM --platform=$BUILDPLATFORM node:22-alpine AS frontend-builder" in web_dockerfile

@@ -1,0 +1,37 @@
+services:
+  loki:
+    build:
+      context: config/loki
+      dockerfile: Dockerfile
+
+  web:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./config:/app/config
+
+  analyzer:
+    build:
+      context: .
+      dockerfile: analyzer/Dockerfile
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./analyzer/src:/app/src:ro
+      - ./shared/runtime_store:/app/shared/runtime_store:ro
+      - ./scripts:/app/scripts:ro
+
+  fritzbox-collector:
+    build:
+      context: .
+      dockerfile: fritzbox-collector/Dockerfile
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./shared/runtime_store:/app/shared/runtime_store:ro
