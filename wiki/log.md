@@ -269,13 +269,13 @@ This file is the rolling chronological log (`log.md`) defined by the [LLM Wiki P
   - **Versioning, Supply Chain & Assets (D5, D8, D9)**: Semver git tags `vX.Y.Z` publish lockstep `X.Y.Z`, `X.Y`, and `latest` tags (omitting `{{major}}`), with SBOM + provenance attestations and blocking Trivy `CRITICAL` (`ignore-unfixed: true`) scan; GitHub Release attaches version-pinned `docker-compose.yml`, 5 static `pfsensemon-agent` binaries, `SHA256SUMS`, and `dashboard-pfsense.json` (`cosign` deferred).
   - **Deprecation & Thin Onboarding (D6, D7)**: Deprecate and remove broken legacy `docker-compose.fritzbox.yml` / `.env.fritzbox.example` / `--isolated` flow (Wizard supports `router_source=fritzbox`); shrink `setup.sh` to a ~100-line thin launcher with `--dev` support.
 - Next step: user review and approval of the phased implementation plan (Slices S1–S5) before modifying Compose, CI, scripts, or docs.
-- Detailed implementation plan (Slices S1–S5) committed at [`docs/plans/standalone-compose-distribution.md`](../docs/plans/standalone-compose-distribution.md).
+- Detailed implementation plan (Slices S1–S5) committed at `docs/plans/standalone-compose-distribution.md` (removed post-release).
 
 ---
 
 ## [2026-12-22] feat | Implemented Standalone Docker Compose Distribution & Multi-Arch GHCR Release Pipeline (`feature/standalone-compose-distribution`)
 
-- Completed Slices S1–S5 from [`docs/plans/standalone-compose-distribution.md`](../docs/plans/standalone-compose-distribution.md) implementing locked decisions D1–D12:
+- Completed Slices S1–S5 (standalone Compose distribution plan) implementing locked decisions D1–D12:
   1. **S1 — Compose Split & Baked Loki Image (`d73a689`)**: Added [`config/loki/Dockerfile`](../config/loki/Dockerfile) wrapping `grafana/loki:3.0.0`, added `FROM --platform=$BUILDPLATFORM` to [`web/Dockerfile`](../web/Dockerfile), converted [`docker-compose.yml`](../docker-compose.yml) to standalone (`name: xsensemon`, 4 GHCR `image:` references with `${XSENSEMON_VERSION:-latest}`, Loki bound to `${LOKI_BIND:-127.0.0.1}:${LOKI_HTTP_PORT:-3100}:3100`, 5 managed volumes, zero `build:`/`env_file:`/host bind-mounts), extracted [`docker-compose.dev.yml`](../docker-compose.dev.yml), updated CI, and added standalone/dev invariant tests.
   2. **S2 — Local Cold-Start Verification**: Verified all 4 locally built images cold-started from an isolated temp directory containing only `docker-compose.yml` (`loki`/`web` healthy, `/api/health` + `/api/bootstrap/status` OK, `/etc/vector/runtime/vector.yaml` generated, Loki bound strictly to `127.0.0.1:3100`, zero worker `401`/connection errors, 5 `xsensemon_*` volumes created, all 7 legacy `pfsensemon_*` volumes preserved intact). Restored local `pfsensemon` dev stack afterwards.
   3. **S3 — Thin `setup.sh` & Legacy Isolated Stack Removal (`5c78b77`)**: Deleted `docker-compose.fritzbox.yml` and `.env.fritzbox.example`, shrunk [`setup.sh`](../setup.sh) to a 137-line Bash 3.2+ / `shellcheck`-clean thin launcher (`--dev`, `--no-pull`, `--version`, `-h`/`--help`), updated tests and legacy references across docs/wiki.
