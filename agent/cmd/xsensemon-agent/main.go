@@ -1,4 +1,4 @@
-// Command pfsensemon-agent is the cross-platform endpoint auditing collector for PfsenseMon.
+// Command xsensemon-agent is the cross-platform endpoint auditing collector for XSenseMon.
 package main
 
 import (
@@ -11,13 +11,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/alexraio/pfsensemon/agent/internal/buffer"
-	"github.com/alexraio/pfsensemon/agent/internal/collectors"
-	"github.com/alexraio/pfsensemon/agent/internal/config"
-	"github.com/alexraio/pfsensemon/agent/internal/discovery"
-	"github.com/alexraio/pfsensemon/agent/internal/privacy"
-	"github.com/alexraio/pfsensemon/agent/internal/schema"
-	"github.com/alexraio/pfsensemon/agent/internal/shipper"
+	"github.com/alexraio/xsensemon/agent/internal/buffer"
+	"github.com/alexraio/xsensemon/agent/internal/collectors"
+	"github.com/alexraio/xsensemon/agent/internal/config"
+	"github.com/alexraio/xsensemon/agent/internal/discovery"
+	"github.com/alexraio/xsensemon/agent/internal/privacy"
+	"github.com/alexraio/xsensemon/agent/internal/schema"
+	"github.com/alexraio/xsensemon/agent/internal/shipper"
 )
 
 const agentVersion = "0.2.0"
@@ -31,7 +31,7 @@ func main() {
 	subcmd := os.Args[1]
 	switch subcmd {
 	case "version", "--version", "-v":
-		fmt.Printf("pfsensemon-agent %s\n", agentVersion)
+		fmt.Printf("xsensemon-agent %s\n", agentVersion)
 	case "discover":
 		os.Exit(runDiscover(os.Args[2:]))
 	case "run":
@@ -46,7 +46,7 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Println(`Usage: pfsensemon-agent <command> [flags]
+	fmt.Println(`Usage: xsensemon-agent <command> [flags]
 
 Commands:
   discover   Probe OS/QNAP log sources, persistence targets, and socket capabilities
@@ -107,7 +107,7 @@ func runAgent(args []string) int {
 	)
 
 	log.Printf(
-		"pfsensemon-agent %s started (host=%s, platform=%s, privileged=%v, profile=%s, vector=%s, state_dir=%s)",
+		"xsensemon-agent %s started (host=%s, platform=%s, privileged=%v, profile=%s, vector=%s, state_dir=%s)",
 		agentVersion,
 		report.Host,
 		report.Platform,
@@ -205,7 +205,7 @@ func runAgent(args []string) int {
 				log.Printf("Final shutdown flush buffered %d queued event(s): %v", queue.Len(), err)
 			}
 			flushCancel()
-			log.Println("pfsensemon-agent stopped cleanly.")
+			log.Println("xsensemon-agent stopped cleanly.")
 			return 0
 
 		case ev := <-eventCh:

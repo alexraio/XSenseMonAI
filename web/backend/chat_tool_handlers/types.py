@@ -194,7 +194,7 @@ ALL_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
     ToolDefinition(
         name="get_endpoint_agents",
         router_scope="all",
-        description="List enrolled `pfsensemon-agent` endpoint hosts, OS, status (online/stale/offline), IPs, and last heartbeat.",
+        description="List enrolled `xsensemon-agent` endpoint hosts, OS, status (online/stale/offline), IPs, and last heartbeat.",
         parameters={
             "type": "object",
             "properties": {
@@ -210,7 +210,7 @@ ALL_TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         name="get_endpoint_audit_summary",
         router_scope="all",
         description=(
-            "Summarize non-baseline host security telemetry from `pfsensemon-agent` "
+            "Summarize non-baseline host security telemetry from `xsensemon-agent` "
             "(auth failures, persistence diffs, new external listeners, process-to-socket attribution)."
         ),
         parameters={

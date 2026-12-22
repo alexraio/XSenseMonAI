@@ -79,7 +79,7 @@ export const HELP_TOPICS = {
   agent_enrollment: {
     title: 'Endpoint Agent Enrollment',
     summary:
-      'Deploys the read-only Go agent (pfsensemon-agent) to attribute firewall flows to exact local processes and monitor auth or persistence changes. Balanced profile keeps redacted command lines; Minimal strips command lines completely.',
+      'Deploys the read-only Go agent (xsensemon-agent) to attribute firewall flows to exact local processes and monitor auth or persistence changes. Balanced profile keeps redacted command lines; Minimal strips command lines completely.',
   },
   event_explorer: {
     title: 'Event Explorer',
@@ -128,7 +128,7 @@ export const HELP_TOPICS = {
   endpoint_rules: {
     title: 'Endpoint Rules',
     summary:
-      'Suppresses expected host-level events reported by pfsensemon-agent—such as known SSH keys, scheduled cron/LaunchDaemon paths, or routine outbound sockets from trusted binaries.',
+      'Suppresses expected host-level events reported by xsensemon-agent—such as known SSH keys, scheduled cron/LaunchDaemon paths, or routine outbound sockets from trusted binaries.',
   },
   fritzbox_rules: {
     title: 'FRITZ!Box Rules',

@@ -11,7 +11,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/alexraio/pfsensemon/agent/internal/config"
+	"github.com/alexraio/xsensemon/agent/internal/config"
 )
 
 // PersistenceTarget describes a directory or file monitored for baseline integrity diffs.
@@ -103,7 +103,11 @@ func RunWithProbe(cfg config.Config, goos string, rootPrefix string, privileged 
 }
 
 func detectPlatform(goos string, rootPrefix string) string {
-	if forced := strings.ToLower(strings.TrimSpace(os.Getenv("PFSENSEMON_FORCE_PLATFORM"))); forced != "" {
+	forced := strings.ToLower(strings.TrimSpace(os.Getenv("XSENSEMON_FORCE_PLATFORM")))
+	if forced == "" {
+		forced = strings.ToLower(strings.TrimSpace(os.Getenv("PFSENSEMON_FORCE_PLATFORM")))
+	}
+	if forced != "" {
 		return forced
 	}
 	if goos == "linux" {
@@ -284,10 +288,10 @@ func probeWindows(report *DiscoveryReport, rootPrefix string) {
 	)
 }
 
-// FormatSummary renders a human-readable diagnostic report for `pfsensemon-agent discover`.
+// FormatSummary renders a human-readable diagnostic report for `xsensemon-agent discover`.
 func (r DiscoveryReport) FormatSummary() string {
 	var sb strings.Builder
-	sb.WriteString("=== PfsenseMon Endpoint Agent Discovery ===\n")
+	sb.WriteString("=== XSenseMon Endpoint Agent Discovery ===\n")
 	sb.WriteString(fmt.Sprintf("Platform:      %s\n", r.Platform))
 	sb.WriteString(fmt.Sprintf("Host:          %s\n", r.Host))
 	sb.WriteString(fmt.Sprintf("Host IPs:      %s\n", strings.Join(r.HostIPs, ", ")))

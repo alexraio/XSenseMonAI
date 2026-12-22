@@ -49,7 +49,7 @@ Each Tier 1 entry also includes `src_ports` (the source port(s) used on the inte
 If `known_authorized_flows` is present in the payload, it lists known legitimate internal/outbound flows for the involved hosts (already suppressed by the pre-filter). Use those descriptions to identify device roles when an host exhibits new anomalous connections on unlisted ports or targets.
 If `process_attribution` is attached to a Tier 1 flow, it identifies the exact local executable (`binary_path`, `process_name`, `pid`, `user`, and optionally redacted `cmdline`) on the endpoint that opened that socket. Always name the process and user in `key_findings` and `recommended_actions`.
 If `correlated_network_endpoint_incidents` is present, it summarizes hosts where pfSense firewall telemetry and endpoint auditing events (authentication failures, privilege escalation, persistence changes, or attributed sockets) coincide. Treat cross-layer correlations as highest-confidence incidents.
-If `endpoint_audit_anomalies` is present, it lists host-level security findings (`auth`, `persistence` baseline deltas, unexpected `listen_new` sockets, or critical system events) collected by `pfsensemon-agent` across macOS, Linux, QNAP NAS, or Windows.
+If `endpoint_audit_anomalies` is present, it lists host-level security findings (`auth`, `persistence` baseline deltas, unexpected `listen_new` sockets, or critical system events) collected by `xsensemon-agent` across macOS, Linux, QNAP NAS, or Windows.
 If `known_authorized_endpoint_rules` is present, it lists authorized endpoint activities already baselined for involved hosts.
 If `monitoring_mode` is `"steady"`, focus `key_findings`, `recommended_actions`, and `suspicious_ips` strictly on Tier 1 (`tier1_outbound_or_lateral_anomalies`), Tier 2 (`tier2_auth_and_allowed_wan_events`), endpoint/correlated findings, and any correlated Tier 3 IPs present in `tier3_aggressive_wan_offenders`. Routine WAN block counters (`total_wan_blocked_packets_in_window`, `uncorrelated_wan_scanners_blocked_count`) may be mentioned at most as a single background sentence in `executive_summary`.
 
@@ -82,7 +82,7 @@ You receive pre-aggregated anomalies and state-diffs across 4 security pillars:
 Note:
 - External IP entries may include `src_geoip` metadata (`country`, `country_code`, `city`, `isp`, `asn`). Incorporate relevant geographical and ISP context.
 - If `known_authorized_fritzbox_rules` is present, it summarizes rules already baselined/whitelisted on this router.
-- If `endpoint_audit_anomalies` or `correlated_network_endpoint_incidents` are present, correlate router findings (such as `upload_traffic_spike` or new UPnP ports) with endpoint host telemetry from `pfsensemon-agent`.
+- If `endpoint_audit_anomalies` or `correlated_network_endpoint_incidents` are present, correlate router findings (such as `upload_traffic_spike` or new UPnP ports) with endpoint host telemetry from `xsensemon-agent`.
 - Provide concrete, user-friendly remediation steps referencing exact FRITZ!OS WebGUI sections (e.g., `Internet -> Permit Access / Port Sharing`, `Home Network -> Mesh / Network`, `System -> FRITZ!Box Users`, `System -> Update`).
 
 CRITICAL: Do not output any thinking process, explanation, notes, or prelude. Start directly with the opening curly brace '{{' and output strictly a valid JSON object matching this exact schema:

@@ -3,8 +3,8 @@ package privacy
 import (
 	"testing"
 
-	"github.com/alexraio/pfsensemon/agent/internal/config"
-	"github.com/alexraio/pfsensemon/agent/internal/schema"
+	"github.com/alexraio/xsensemon/agent/internal/config"
+	"github.com/alexraio/xsensemon/agent/internal/schema"
 )
 
 func TestRedactSecrets(t *testing.T) {

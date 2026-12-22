@@ -77,7 +77,7 @@ The **XSenseMon** Web UI (`web/`) provides a clean, utilitarian control plane in
   - Admins can also forward any stored report on demand via `POST /api/reports/{id}/email` (`Send via Email` modal) to default or custom comma-separated recipients with full audit logging (`report.send_email`).
 - **Network Inventory, Endpoint Enrollment & Event Explorer ([`network.py`](../../web/backend/routers/network.py), `NetworkPage.tsx`)**:
   - Merges SQLite-persisted DHCP leases (`runtime_state_blobs['dhcp_leases']`) with bounded Loki queries, fast parallel TTL-cached Reverse DNS (`PTR`) fallback (`0.5s` deadline), MAC OUI vendor enrichment, and `pfsense_interface_context` subnet mapping for LAN device discovery.
-  - Exposes connected `pfsensemon-agent` health (`online`/`stale`/`offline`), admin-only token reveal/rotation + per-OS installer snippets, and allowlisted LogQL Event Explorer search (with clean DHCP/auth formatting and Review & Suppress rule creation).
+  - Exposes connected `xsensemon-agent` health (`online`/`stale`/`offline`), admin-only token reveal/rotation + per-OS installer snippets, and allowlisted LogQL Event Explorer search (with clean DHCP/auth formatting and Review & Suppress rule creation).
 
 
 ## XSenseBot AI Assistant & Native Read-Only SOC Tool Layer

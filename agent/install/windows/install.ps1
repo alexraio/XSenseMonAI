@@ -1,9 +1,9 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Installs and runs pfsensemon-agent as a persistent NT AUTHORITY\SYSTEM Windows Scheduled Task.
+    Installs and runs xsensemon-agent as a persistent NT AUTHORITY\SYSTEM Windows Scheduled Task.
 .DESCRIPTION
-    Because pfsensemon-agent is compiled as a zero-dependency pure-Go stdlib binary without
+    Because xsensemon-agent is compiled as a zero-dependency pure-Go stdlib binary without
     external Windows SCM service libraries, this installer registers a hardened Scheduled Task
     running as NT AUTHORITY\SYSTEM at startup (unlimited execution time, automatic restart).
 #>
@@ -18,10 +18,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$TaskName = "PfsenseMonAgent"
-$InstallDir = Join-Path $env:ProgramFiles "PfsenseMonAgent"
-$BinDst = Join-Path $InstallDir "pfsensemon-agent.exe"
-$DataDir = Join-Path $env:ProgramData "PfsenseMonAgent"
+$TaskName = "XSenseMonAgent"
+$InstallDir = Join-Path $env:ProgramFiles "XSenseMonAgent"
+$BinDst = Join-Path $InstallDir "xsensemon-agent.exe"
+$DataDir = Join-Path $env:ProgramData "XSenseMonAgent"
 $StateDir = Join-Path $DataDir "state"
 $ConfigPath = Join-Path $DataDir "agent.yaml"
 
@@ -38,7 +38,7 @@ if ($Uninstall) {
 }
 
 if ([string]::IsNullOrWhiteSpace($BinaryPath) -or -not (Test-Path $BinaryPath)) {
-    throw "Please specify a valid -BinaryPath pointing to pfsensemon-agent-windows-amd64.exe."
+    throw "Please specify a valid -BinaryPath pointing to xsensemon-agent-windows-amd64.exe."
 }
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null

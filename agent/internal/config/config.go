@@ -23,7 +23,7 @@ type OverridesConfig struct {
 	DisableCollectors     []string `json:"disable_collectors"`
 }
 
-// Config holds runtime settings for pfsensemon-agent.
+// Config holds runtime settings for xsensemon-agent.
 type Config struct {
 	VectorURL                      string          `json:"vector_url"`
 	BearerToken                    string          `json:"bearer_token"`
@@ -64,31 +64,31 @@ func DefaultStateDir(isPrivileged bool, isQNAP bool) string {
 			if base == "" {
 				base = `C:\ProgramData`
 			}
-			return filepath.Join(base, "PfsenseMonAgent")
+			return filepath.Join(base, "XSenseMonAgent")
 		}
 		if localApp := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localApp != "" {
-			return filepath.Join(localApp, "PfsenseMonAgent")
+			return filepath.Join(localApp, "XSenseMonAgent")
 		}
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			return filepath.Join(home, ".pfsensemon-agent")
+			return filepath.Join(home, ".xsensemon-agent")
 		}
-		return filepath.Join(os.TempDir(), "PfsenseMonAgent")
+		return filepath.Join(os.TempDir(), "XSenseMonAgent")
 	}
 	if isQNAP {
-		for _, candidate := range []string{"/share/CACHEDEV1_DATA/.pfsensemon-agent", "/etc/config/pfsensemon-agent"} {
+		for _, candidate := range []string{"/share/CACHEDEV1_DATA/.xsensemon-agent", "/etc/config/xsensemon-agent"} {
 			if _, err := os.Stat(filepath.Dir(candidate)); err == nil {
 				return candidate
 			}
 		}
 	}
 	if isPrivileged {
-		return "/var/lib/pfsensemon-agent"
+		return "/var/lib/xsensemon-agent"
 	}
 	home, err := os.UserHomeDir()
 	if err == nil && home != "" {
-		return filepath.Join(home, ".pfsensemon-agent")
+		return filepath.Join(home, ".xsensemon-agent")
 	}
-	return filepath.Join(os.TempDir(), "pfsensemon-agent")
+	return filepath.Join(os.TempDir(), "xsensemon-agent")
 }
 
 // Load reads YAML or JSON configuration from `path` (if provided) and applies env overrides.
@@ -112,16 +112,16 @@ func Load(path string) (Config, error) {
 		}
 	}
 
-	if v := strings.TrimSpace(os.Getenv("PFSENSEMON_VECTOR_URL")); v != "" {
+	if v := getenvFirst("XSENSEMON_VECTOR_URL", "PFSENSEMON_VECTOR_URL"); v != "" {
 		cfg.VectorURL = v
 	}
-	if v := strings.TrimSpace(os.Getenv("PFSENSEMON_AGENT_TOKEN")); v != "" {
+	if v := getenvFirst("XSENSEMON_AGENT_TOKEN", "PFSENSEMON_AGENT_TOKEN"); v != "" {
 		cfg.BearerToken = v
 	}
-	if v := strings.TrimSpace(os.Getenv("PFSENSEMON_PRIVACY_PROFILE")); v != "" {
+	if v := getenvFirst("XSENSEMON_PRIVACY_PROFILE", "PFSENSEMON_PRIVACY_PROFILE"); v != "" {
 		cfg.PrivacyProfile = v
 	}
-	if v := strings.TrimSpace(os.Getenv("PFSENSEMON_STATE_DIR")); v != "" {
+	if v := getenvFirst("XSENSEMON_STATE_DIR", "PFSENSEMON_STATE_DIR"); v != "" {
 		cfg.StateDir = v
 	}
 
@@ -129,6 +129,13 @@ func Load(path string) (Config, error) {
 		return cfg, err
 	}
 	return cfg, nil
+}
+
+func getenvFirst(primary, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(primary)); v != "" {
+		return v
+	}
+	return strings.TrimSpace(os.Getenv(fallback))
 }
 
 // Validate normalizes defaults and checks required invariants.

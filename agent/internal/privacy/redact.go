@@ -5,8 +5,8 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/alexraio/pfsensemon/agent/internal/config"
-	"github.com/alexraio/pfsensemon/agent/internal/schema"
+	"github.com/alexraio/xsensemon/agent/internal/config"
+	"github.com/alexraio/xsensemon/agent/internal/schema"
 )
 
 var (

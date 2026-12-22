@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/alexraio/pfsensemon/agent/internal/schema"
+	"github.com/alexraio/xsensemon/agent/internal/schema"
 )
 
 // DiskQueue persists queued EndpointEvents as NDJSON capped at `maxBytes`.

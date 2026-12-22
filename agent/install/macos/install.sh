@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PfsenseMon Endpoint Agent — macOS LaunchDaemon Installer (Bash 3.2+ compatible)
+# XSenseMon Endpoint Agent — macOS LaunchDaemon Installer (Bash 3.2+ compatible)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -9,18 +9,18 @@ BEARER_TOKEN=""
 PRIVACY_PROFILE="balanced"
 UNINSTALL=false
 
-BIN_DST="/usr/local/bin/pfsensemon-agent"
-CFG_DIR="/etc/pfsensemon-agent"
+BIN_DST="/usr/local/bin/xsensemon-agent"
+CFG_DIR="/etc/xsensemon-agent"
 CFG_PATH="${CFG_DIR}/agent.yaml"
-STATE_DIR="/var/lib/pfsensemon-agent"
-PLIST_DST="/Library/LaunchDaemons/com.pfsensemon.agent.plist"
+STATE_DIR="/var/lib/xsensemon-agent"
+PLIST_DST="/Library/LaunchDaemons/com.xsensemon.agent.plist"
 
 usage() {
   cat <<EOF
 Usage: sudo $0 [options]
 
 Options:
-  --binary PATH        Path to compiled pfsensemon-agent macOS binary
+  --binary PATH        Path to compiled xsensemon-agent macOS binary
   --vector-url URL     Vector HTTP ingest URL (default: ${VECTOR_URL})
   --token TOKEN        Bearer token matching ENDPOINT_INGEST_TOKEN
   --profile PROFILE    balanced (default) or minimal
@@ -47,9 +47,9 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 if [ "$UNINSTALL" = true ]; then
-  launchctl bootout system/com.pfsensemon.agent 2>/dev/null || launchctl unload "$PLIST_DST" 2>/dev/null || true
+  launchctl bootout system/com.xsensemon.agent 2>/dev/null || launchctl unload "$PLIST_DST" 2>/dev/null || true
   rm -f "$PLIST_DST" "$BIN_DST"
-  echo "Uninstalled com.pfsensemon.agent (config preserved in ${CFG_DIR})."
+  echo "Uninstalled com.xsensemon.agent (config preserved in ${CFG_DIR})."
   exit 0
 fi
 
@@ -93,9 +93,9 @@ else
   echo "Existing ${CFG_PATH} preserved."
 fi
 
-install -m 644 "${SCRIPT_DIR}/com.pfsensemon.agent.plist" "$PLIST_DST"
+install -m 644 "${SCRIPT_DIR}/com.xsensemon.agent.plist" "$PLIST_DST"
 chown root:wheel "$PLIST_DST"
 
-launchctl bootout system/com.pfsensemon.agent 2>/dev/null || true
+launchctl bootout system/com.xsensemon.agent 2>/dev/null || true
 launchctl bootstrap system "$PLIST_DST"
-echo "Installed and started com.pfsensemon.agent."
+echo "Installed and started com.xsensemon.agent."

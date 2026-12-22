@@ -121,7 +121,7 @@ class LokiClient:
         end_time: datetime,
         limit: int = 5000,
     ) -> list[NormalizedEndpointEvent]:
-        """Fetch structured endpoint audit events emitted by pfsensemon-agent from Loki."""
+        """Fetch structured endpoint audit events emitted by xsensemon-agent from Loki."""
         query = '{app="endpoint_audit"}'
         params: dict[str, Any] = {
             "query": query,

@@ -319,15 +319,15 @@ export function NetworkPage() {
 
   const installSnippet = useMemo(() => {
     if (platform === 'macos') {
-      return `sudo ./agent/install/macos/install.sh \\\n  --binary /path/to/pfsensemon-agent-darwin-arm64 \\\n  --vector-url "${effectiveUrl}" \\\n  --token "${tokenPlaceholder}" \\\n  --profile ${privacyProfile}`
+      return `sudo ./agent/install/macos/install.sh \\\n  --binary /path/to/xsensemon-agent-darwin-arm64 \\\n  --vector-url "${effectiveUrl}" \\\n  --token "${tokenPlaceholder}" \\\n  --profile ${privacyProfile}`
     }
     if (platform === 'linux') {
-      return `sudo ./agent/install/linux/install.sh \\\n  --binary /path/to/pfsensemon-agent-linux-amd64 \\\n  --vector-url "${effectiveUrl}" \\\n  --token "${tokenPlaceholder}" \\\n  --profile ${privacyProfile}`
+      return `sudo ./agent/install/linux/install.sh \\\n  --binary /path/to/xsensemon-agent-linux-amd64 \\\n  --vector-url "${effectiveUrl}" \\\n  --token "${tokenPlaceholder}" \\\n  --profile ${privacyProfile}`
     }
     if (platform === 'windows') {
-      return `.\\agent\\install\\windows\\install.ps1 \`\n  -BinaryPath C:\\Temp\\pfsensemon-agent-windows-amd64.exe \`\n  -VectorUrl "${effectiveUrl}" \`\n  -Token "${tokenPlaceholder}" \`\n  -PrivacyProfile ${privacyProfile}`
+      return `.\\agent\\install\\windows\\install.ps1 \`\n  -BinaryPath C:\\Temp\\xsensemon-agent-windows-amd64.exe \`\n  -VectorUrl "${effectiveUrl}" \`\n  -Token "${tokenPlaceholder}" \`\n  -PrivacyProfile ${privacyProfile}`
     }
-    return `./agent/install/qnap/install-native.sh \\\n  --binary /share/Public/pfsensemon-agent-linux-amd64 \\\n  --vector-url "${effectiveUrl}" \\\n  --token "${tokenPlaceholder}" \\\n  --profile ${privacyProfile}`
+    return `./agent/install/qnap/install-native.sh \\\n  --binary /share/Public/xsensemon-agent-linux-amd64 \\\n  --vector-url "${effectiveUrl}" \\\n  --token "${tokenPlaceholder}" \\\n  --profile ${privacyProfile}`
   }, [platform, effectiveUrl, tokenPlaceholder, privacyProfile])
 
   const agentYamlSnippet = useMemo(
@@ -638,7 +638,7 @@ export function NetworkPage() {
                     <HelpPopover topic="agent_enrollment" />
                   </div>
                   <p className="text-[12.5px] text-[var(--text-secondary)]">
-                    Deploy the zero-dependency <span className="font-mono">pfsensemon-agent</span>{' '}
+                    Deploy the zero-dependency <span className="font-mono">xsensemon-agent</span>{' '}
                     binary on macOS, Linux, Windows, or QNAP hosts to correlate sockets and processes
                     with firewall logs.
                   </p>

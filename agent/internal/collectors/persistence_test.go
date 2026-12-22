@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/alexraio/pfsensemon/agent/internal/discovery"
+	"github.com/alexraio/xsensemon/agent/internal/discovery"
 )
 
 func TestPersistenceBaselineAndDeltaDetection(t *testing.T) {

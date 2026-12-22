@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alexraio/pfsensemon/agent/internal/discovery"
+	"github.com/alexraio/xsensemon/agent/internal/discovery"
 )
 
 func TestParseProcNetLine(t *testing.T) {
