@@ -98,20 +98,23 @@ Open **`http://<DOCKER_HOST_IP>:8080`** (or **`https://<DOCKER_HOST_IP>:8443`** 
 3. Check **Firewall Events**, **DHCP service events** *(recommended for dynamic `Hostname ↔ MAC ↔ IP` tracking)*, **System Events / General**, **SSH Daemon / Authentication**, and **VPN Events**, then click **Save**.
 
 <details>
-<summary>Alternative: Interactive CLI Wizard (<code>./setup.sh</code>) &amp; Manual <code>.env</code> Configuration</summary>
+<summary>Alternative: Thin Launcher (<code>./setup.sh</code>) &amp; Local Development Override</summary>
 
-If you prefer terminal provisioning or headless automation (`bash`, `curl`, and `docker compose` only):
+For a quick helper that verifies Docker Compose v2, starts the stack, waits for `/api/health`, and prints the Setup Wizard URL:
 
 ```bash
-./setup.sh                         # Interactive pfSense / FRITZ!Box wizard + E2E smoke test
-./setup.sh --router fritzbox       # Configure AVM FRITZ!Box Standalone (.env + --profile fritzbox)
-./setup.sh --router fritzbox --isolated # Isolated FRITZ!Box stack (.env.fritzbox, ports 3101/5143/5144)
-./setup.sh --check                 # Pre-flight checks & existing .env validation
-./setup.sh --test-only             # Run synthetic E2E smoke test against the running stack
-./setup.sh --non-interactive       # Generate .env from environment variables/defaults
+./setup.sh                         # Pull published GHCR images and start standalone stack
+./setup.sh --no-pull               # Start standalone stack without pulling images
+./setup.sh --dev                   # Build and run locally with docker-compose.dev.yml override
 ```
 
-For manual variable overrides, inspect [`.env.example`](.env.example) or follow the step-by-step runbook in [`wiki/runbooks/pfsense-and-e2e-testing.md`](wiki/runbooks/pfsense-and-e2e-testing.md).
+You can also run the dev override directly:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+```
+
+All router (`pfSense` / `OPNsense` / `FRITZ!Box`), AI engine, and notification settings are configured through the Web UI Setup Wizard. For manual port/version overrides, see [`.env.example`](.env.example).
 
 </details>
 

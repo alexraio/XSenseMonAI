@@ -688,13 +688,9 @@ def test_fritzbox_dashboard_chat_tools_compose_and_simulator(
         exp_out = chat_tools.build_fritzbox_exposure(fb_ctx, hours=168)
         assert exp_out["events_count"] == 1
 
-    # 3. Compose & Env template & Simulator
-    fb_compose = (REPO_ROOT / "docker-compose.fritzbox.yml").read_text(encoding="utf-8")
-    assert "ROUTER_SOURCE=fritzbox" in fb_compose
-    assert "3101" in fb_compose
-    fb_env = (REPO_ROOT / ".env.fritzbox.example").read_text(encoding="utf-8")
-    assert "ROUTER_SOURCE=fritzbox" in fb_env
-    assert "FRITZBOX_HOST=192.168.178.1" in fb_env
+    # 3. Deprecated isolated stack removed & Simulator retained
+    assert not (REPO_ROOT / "docker-compose.fritzbox.yml").exists()
+    assert not (REPO_ROOT / ".env.fritzbox.example").exists()
 
     sim_path = REPO_ROOT / "scripts" / "simulate_fritzbox_events.py"
     sim_spec = importlib.util.spec_from_file_location("simulate_fritzbox_events", sim_path)

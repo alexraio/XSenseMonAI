@@ -27,7 +27,7 @@ The **XSenseMon** Web UI (`web/`) provides a clean, utilitarian control plane in
    - `xsensemon.db` consolidates settings, users/sessions, reports, chat history, privacy audits, machine runtime state blobs (`runtime_state_blobs`: `dhcp_leases`, `scheduler_state`, `dedup_cache`, `fritzbox_collector_state`), and suppression rules (`suppression_rules` + monotonic `rules_version`).
    - On startup, `RuntimeStore.migrate_legacy_json_state()` performs an idempotent one-shot import from legacy `analyzer_state` / `fritzbox_state` volumes and renames migrated `config/known_*.json` files to `*.json.migrated`.
    - Secrets (`ANTHROPIC_API_KEY`, `LLM_API_KEY`, `TELEGRAM_BOT_TOKEN`, `SMTP_PASSWORD`, `FRITZBOX_PASSWORD`, `ENDPOINT_INGEST_TOKEN`, `FRITZBOX_INGEST_TOKEN`) are encrypted at rest using Fernet (`SecretBox` with `0600` `/app/data/.secret.key`) and masked in all API responses.
-   - Every configuration change atomically increments `config_version` and records an audit entry; `analyzer` and `fritzbox-collector` consume updates seamlessly via `RuntimeStoreClient` (with local SQLite/JSON fallback for standalone CLI and `docker-compose.fritzbox.yml`).
+   - Every configuration change atomically increments `config_version` and records an audit entry; `analyzer` and `fritzbox-collector` consume updates seamlessly via `RuntimeStoreClient` (with local SQLite/JSON fallback for standalone CLI usage).
 
 2. **Vector Live Pipeline Reload ([`vector_renderer.py`](../../shared/runtime_store/vector_renderer.py))**:
    - `config/vector/vector.yaml` remains untouched as the canonical template.
