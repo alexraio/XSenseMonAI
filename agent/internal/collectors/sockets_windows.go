@@ -7,7 +7,7 @@ import (
 	"os/exec"
 	"time"
 
-	"github.com/alexraio/pfsensemon/agent/internal/discovery"
+	"github.com/alexraio/xsensemon/agent/internal/discovery"
 )
 
 // CollectSockets executes `netstat -ano` and enriches PIDs via Win32_Process (with tasklist fallback).

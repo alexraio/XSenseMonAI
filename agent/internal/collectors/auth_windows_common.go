@@ -6,8 +6,8 @@ import (
 	"io"
 	"strings"
 
-	"github.com/alexraio/pfsensemon/agent/internal/discovery"
-	"github.com/alexraio/pfsensemon/agent/internal/schema"
+	"github.com/alexraio/xsensemon/agent/internal/discovery"
+	"github.com/alexraio/xsensemon/agent/internal/schema"
 )
 
 type winEventXML struct {

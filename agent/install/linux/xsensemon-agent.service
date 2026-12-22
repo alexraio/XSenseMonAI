@@ -1,12 +1,12 @@
 [Unit]
-Description=PfsenseMon Endpoint Auditing Agent
+Description=XSenseMon Endpoint Auditing Agent
 Documentation=https://github.com/alexraio/XSenseMonAI
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/pfsensemon-agent run --config /etc/pfsensemon-agent/agent.yaml
+ExecStart=/usr/local/bin/xsensemon-agent run --config /etc/xsensemon-agent/agent.yaml
 Restart=always
 RestartSec=5
 User=root
@@ -14,7 +14,7 @@ Group=root
 
 # Read-only host posture with writable state directory only
 ProtectSystem=strict
-ReadWritePaths=/var/lib/pfsensemon-agent
+ReadWritePaths=/var/lib/xsensemon-agent
 ProtectHome=read-only
 PrivateTmp=true
 NoNewPrivileges=true

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PfsenseMon Endpoint Agent — Linux systemd Installer
+# XSenseMon Endpoint Agent — Linux systemd Installer
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -9,18 +9,18 @@ BEARER_TOKEN=""
 PRIVACY_PROFILE="balanced"
 UNINSTALL=false
 
-BIN_DST="/usr/local/bin/pfsensemon-agent"
-CFG_DIR="/etc/pfsensemon-agent"
+BIN_DST="/usr/local/bin/xsensemon-agent"
+CFG_DIR="/etc/xsensemon-agent"
 CFG_PATH="${CFG_DIR}/agent.yaml"
-STATE_DIR="/var/lib/pfsensemon-agent"
-UNIT_DST="/etc/systemd/system/pfsensemon-agent.service"
+STATE_DIR="/var/lib/xsensemon-agent"
+UNIT_DST="/etc/systemd/system/xsensemon-agent.service"
 
 usage() {
   cat <<EOF
 Usage: sudo $0 [options]
 
 Options:
-  --binary PATH        Path to compiled pfsensemon-agent Linux binary
+  --binary PATH        Path to compiled xsensemon-agent Linux binary
   --vector-url URL     Vector HTTP ingest URL (default: ${VECTOR_URL})
   --token TOKEN        Bearer token matching ENDPOINT_INGEST_TOKEN
   --profile PROFILE    balanced (default) or minimal
@@ -47,11 +47,11 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 if [ "$UNINSTALL" = true ]; then
-  systemctl stop pfsensemon-agent.service 2>/dev/null || true
-  systemctl disable pfsensemon-agent.service 2>/dev/null || true
+  systemctl stop xsensemon-agent.service 2>/dev/null || true
+  systemctl disable xsensemon-agent.service 2>/dev/null || true
   rm -f "$UNIT_DST" "$BIN_DST"
   systemctl daemon-reload
-  echo "Uninstalled pfsensemon-agent.service (config preserved in ${CFG_DIR})."
+  echo "Uninstalled xsensemon-agent.service (config preserved in ${CFG_DIR})."
   exit 0
 fi
 
@@ -91,7 +91,7 @@ else
   echo "Existing ${CFG_PATH} preserved."
 fi
 
-install -m 644 "${SCRIPT_DIR}/pfsensemon-agent.service" "$UNIT_DST"
+install -m 644 "${SCRIPT_DIR}/xsensemon-agent.service" "$UNIT_DST"
 systemctl daemon-reload
-systemctl enable --now pfsensemon-agent.service
-echo "Installed and started pfsensemon-agent.service."
+systemctl enable --now xsensemon-agent.service
+echo "Installed and started xsensemon-agent.service."

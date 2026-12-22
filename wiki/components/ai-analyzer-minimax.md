@@ -126,6 +126,6 @@ When `ENABLE_ENDPOINT_AUDIT=true`, `run_analysis_window()` fetches `{app="endpoi
 
 - [Zero-Token Pre-Filter & Deduplication](../concepts/zero-token-filter.md)
 - [Cross-Platform Endpoint Auditing & Cross-Layer Correlation](../concepts/endpoint-audit-and-correlation.md)
-- [Cross-Platform Go Endpoint Agent (`pfsensemon-agent`)](endpoint-agent.md)
+- [Cross-Platform Go Endpoint Agent (`xsensemon-agent`)](endpoint-agent.md)
 - [2026-10-23 End-to-End Live Verification](../raw/2026-10-23-e2e-verification-minimax.md)
 - [2026-10-24 Local LLM Benchmark & Comparison (LM Studio)](../raw/2026-10-24-local-llm-benchmark.md)

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/alexraio/pfsensemon/agent/internal/schema"
+	"github.com/alexraio/xsensemon/agent/internal/schema"
 )
 
 func TestDiskQueueEnqueuePeekCommitAndRestart(t *testing.T) {

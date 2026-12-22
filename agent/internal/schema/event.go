@@ -1,4 +1,4 @@
-// Package schema defines the canonical JSON contract between pfsensemon-agent and Vector/Loki.
+// Package schema defines the canonical JSON contract between xsensemon-agent and Vector/Loki.
 package schema
 
 import (

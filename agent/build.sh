@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PfsenseMon Endpoint Agent — Multi-OS Static Binary Builder (Bash 3.2+ compatible)
+# XSenseMon Endpoint Agent — Multi-OS Static Binary Builder (Bash 3.2+ compatible)
 # Uses local Go if installed, or automatically falls back to Docker (`golang:1.22-alpine`).
 set -euo pipefail
 
@@ -11,7 +11,7 @@ usage() {
   cat <<EOF
 Usage: $0 [--target <os/arch>]
 
-Builds static (CGO_ENABLED=0) pfsensemon-agent binaries into agent/dist/.
+Builds static (CGO_ENABLED=0) xsensemon-agent binaries into agent/dist/.
 Automatically uses local 'go' if available, or Docker ('golang:1.22-alpine') otherwise.
 
 Options:
@@ -57,8 +57,8 @@ for t in $TARGETS; do
   if [ "$goos" = "windows" ]; then
     ext=".exe"
   fi
-  out_name="pfsensemon-agent-${goos}-${goarch}${ext}"
-  build_commands="${build_commands}CGO_ENABLED=0 GOOS=${goos} GOARCH=${goarch} go build -ldflags='-s -w' -o '/out/${out_name}' ./cmd/pfsensemon-agent && "
+  out_name="xsensemon-agent-${goos}-${goarch}${ext}"
+  build_commands="${build_commands}CGO_ENABLED=0 GOOS=${goos} GOARCH=${goarch} go build -ldflags='-s -w' -o '/out/${out_name}' ./cmd/xsensemon-agent && "
 done
 build_commands="${build_commands}ls -lh /out"
 
@@ -73,9 +73,9 @@ if command -v go >/dev/null 2>&1; then
       if [ "$goos" = "windows" ]; then
         ext=".exe"
       fi
-      out_path="${DIST_DIR}/pfsensemon-agent-${goos}-${goarch}${ext}"
+      out_path="${DIST_DIR}/xsensemon-agent-${goos}-${goarch}${ext}"
       echo " -> ${out_path}"
-      CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -ldflags="-s -w" -o "$out_path" ./cmd/pfsensemon-agent
+      CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -ldflags="-s -w" -o "$out_path" ./cmd/xsensemon-agent
     done
     ls -lh "$DIST_DIR"
   )

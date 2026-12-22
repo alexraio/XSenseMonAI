@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/alexraio/pfsensemon/agent/internal/buffer"
-	"github.com/alexraio/pfsensemon/agent/internal/schema"
+	"github.com/alexraio/xsensemon/agent/internal/buffer"
+	"github.com/alexraio/xsensemon/agent/internal/schema"
 )
 
 const defaultBatchSize = 200

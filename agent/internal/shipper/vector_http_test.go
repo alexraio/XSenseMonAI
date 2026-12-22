@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/alexraio/pfsensemon/agent/internal/buffer"
-	"github.com/alexraio/pfsensemon/agent/internal/schema"
+	"github.com/alexraio/xsensemon/agent/internal/buffer"
+	"github.com/alexraio/xsensemon/agent/internal/schema"
 )
 
 func TestVectorShipperGzipBearerAndOfflineDrain(t *testing.T) {

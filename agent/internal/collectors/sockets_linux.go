@@ -13,7 +13,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/alexraio/pfsensemon/agent/internal/discovery"
+	"github.com/alexraio/xsensemon/agent/internal/discovery"
 )
 
 // CollectSockets inspects Linux/QNAP `/proc/net/{tcp,tcp6,udp,udp6}` and `/proc/<pid>/fd`.

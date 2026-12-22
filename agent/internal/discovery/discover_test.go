@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/alexraio/pfsensemon/agent/internal/config"
+	"github.com/alexraio/xsensemon/agent/internal/config"
 )
 
 func TestRunWithProbeQNAPAndLinux(t *testing.T) {

@@ -640,10 +640,10 @@ def test_release_workflow_invariants() -> None:
     assert attached == {
         "release-assets/docker-compose.yml",
         "release-assets/dashboard-pfsense.json",
-        "release-assets/pfsensemon-agent-darwin-arm64",
-        "release-assets/pfsensemon-agent-darwin-amd64",
-        "release-assets/pfsensemon-agent-linux-amd64",
-        "release-assets/pfsensemon-agent-linux-arm64",
-        "release-assets/pfsensemon-agent-windows-amd64.exe",
+        "release-assets/xsensemon-agent-darwin-arm64",
+        "release-assets/xsensemon-agent-darwin-amd64",
+        "release-assets/xsensemon-agent-linux-amd64",
+        "release-assets/xsensemon-agent-linux-arm64",
+        "release-assets/xsensemon-agent-windows-amd64.exe",
         "release-assets/SHA256SUMS",
     }

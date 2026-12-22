@@ -33,6 +33,6 @@ PfsenseMon extends perimeter firewall monitoring ([3-Tier Hybrid Monitoring Stra
 
 ## Related Pages
 
-- [Cross-Platform Go Endpoint Agent (`pfsensemon-agent`)](../components/endpoint-agent.md)
+- [Cross-Platform Go Endpoint Agent (`xsensemon-agent`)](../components/endpoint-agent.md)
 - [Vector Syslog & VRL Pipeline](../components/vector-pipeline.md)
 - [Python AI Analyzer, Multi-Provider LLM & GeoIP Enrichment](../components/ai-analyzer-minimax.md)

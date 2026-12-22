@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/alexraio/pfsensemon/agent/internal/discovery"
+	"github.com/alexraio/xsensemon/agent/internal/discovery"
 )
 
 // CollectSockets executes `lsof -nP -i -F pcnTu` and enriches each PID via `ps`.

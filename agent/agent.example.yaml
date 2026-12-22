@@ -1,11 +1,11 @@
 # ==============================================================================
-# PfsenseMon Endpoint Auditing Agent Configuration (agent.yaml)
+# XSenseMon Endpoint Auditing Agent Configuration (agent.yaml)
 # ==============================================================================
 
-# Vector HTTP ingest endpoint (TCP 5142 on your PfsenseMon Docker host)
+# Vector HTTP ingest endpoint (TCP 5142 on your XSenseMon Docker host)
 vector_url: "http://192.168.1.10:5142/v1/events"
 
-# Shared Bearer token matching ENDPOINT_INGEST_TOKEN in PfsenseMon .env
+# Shared Bearer token matching ENDPOINT_INGEST_TOKEN in XSenseMon .env
 bearer_token: "replace-with-random-bearer-token"
 
 # Privacy profile:
@@ -17,7 +17,7 @@ privacy_profile: "balanced"
 tls_insecure_skip_verify: false
 
 # Local directory for circular offline queue & persistence baseline snapshot
-# (defaults per OS: /var/lib/pfsensemon-agent on Linux/macOS/QNAP, or ~/.pfsensemon-agent in user mode)
+# (defaults per OS: /var/lib/xsensemon-agent on Linux/macOS/QNAP, or ~/.xsensemon-agent in user mode)
 state_dir: ""
 
 # Maximum local disk buffer size in MB (drop-oldest circular cap)

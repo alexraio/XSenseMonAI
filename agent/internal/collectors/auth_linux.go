@@ -12,8 +12,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/alexraio/pfsensemon/agent/internal/discovery"
-	"github.com/alexraio/pfsensemon/agent/internal/schema"
+	"github.com/alexraio/xsensemon/agent/internal/discovery"
+	"github.com/alexraio/xsensemon/agent/internal/schema"
 )
 
 // StartAuthCollector tails discovered Linux/QNAP auth logs and optionally journalctl.

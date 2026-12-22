@@ -765,12 +765,12 @@ def test_agent_install_scripts_syntax_and_templates_valid() -> None:
         proc = subprocess.run(["bash", "-n", str(sh_path)], capture_output=True, text=True)
         assert proc.returncode == 0, f"bash -n failed for {sh_rel}: {proc.stderr}"
 
-    plist_bytes = (install_dir / "macos" / "com.pfsensemon.agent.plist").read_bytes()
+    plist_bytes = (install_dir / "macos" / "com.xsensemon.agent.plist").read_bytes()
     plist_data = plistlib.loads(plist_bytes)
-    assert plist_data["Label"] == "com.pfsensemon.agent"
+    assert plist_data["Label"] == "com.xsensemon.agent"
     assert plist_data["KeepAlive"] is True
 
-    unit_text = (install_dir / "linux" / "pfsensemon-agent.service").read_text(encoding="utf-8")
+    unit_text = (install_dir / "linux" / "xsensemon-agent.service").read_text(encoding="utf-8")
     assert "ProtectSystem=strict" in unit_text
     assert "NoNewPrivileges=true" in unit_text
 
@@ -814,7 +814,7 @@ def test_qnap_native_installer_entware_lifecycle(tmp_path: Path) -> None:
     import time
 
     script_path = REPO_ROOT / "agent" / "install" / "qnap" / "install-native.sh"
-    mock_bin = tmp_path / "pfsensemon-agent-linux-amd64"
+    mock_bin = tmp_path / "xsensemon-agent-linux-amd64"
     mock_bin.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8")
     mock_bin.chmod(0o755)
 
@@ -825,9 +825,9 @@ def test_qnap_native_installer_entware_lifecycle(tmp_path: Path) -> None:
     rc_unslung.chmod(0o755)
 
     install_dir = tmp_path / "agent-install"
-    pid_file = install_dir / "pfsensemon-agent.pid"
-    svc_path = entware_dir / "S99pfsensemon-agent"
-    env = {**os.environ, "PFSENSEMON_ENTWARE_INIT_DIR": str(entware_dir)}
+    pid_file = install_dir / "xsensemon-agent.pid"
+    svc_path = entware_dir / "S99xsensemon-agent"
+    env = {**os.environ, "XSENSEMON_ENTWARE_INIT_DIR": str(entware_dir)}
 
     def _cleanup_pid(pf: Path) -> None:
         if pf.exists():
@@ -904,7 +904,7 @@ def test_qnap_native_installer_entware_lifecycle(tmp_path: Path) -> None:
         )
         assert uninstall.returncode == 0, uninstall.stderr + uninstall.stdout
         assert not svc_path.exists()
-        assert not (install_dir / "pfsensemon-agent").exists()
+        assert not (install_dir / "xsensemon-agent").exists()
         assert (install_dir / "agent.yaml").exists()
         for _ in range(10):
             if not _is_alive(pid2):
@@ -916,8 +916,8 @@ def test_qnap_native_installer_entware_lifecycle(tmp_path: Path) -> None:
 
     # 6. Non-Entware fallback starts detached, writes PID file, prints autorun hint, and uninstalls cleanly
     fallback_dir = tmp_path / "fallback-install"
-    fallback_pid_file = fallback_dir / "pfsensemon-agent.pid"
-    missing_entware_env = {**os.environ, "PFSENSEMON_ENTWARE_INIT_DIR": str(tmp_path / "no-entware")}
+    fallback_pid_file = fallback_dir / "xsensemon-agent.pid"
+    missing_entware_env = {**os.environ, "XSENSEMON_ENTWARE_INIT_DIR": str(tmp_path / "no-entware")}
     try:
         fb_install = subprocess.run(
             [
@@ -949,7 +949,7 @@ def test_qnap_native_installer_entware_lifecycle(tmp_path: Path) -> None:
         )
         assert fb_uninstall.returncode == 0, fb_uninstall.stderr + fb_uninstall.stdout
         assert not fallback_pid_file.exists()
-        assert not (fallback_dir / "pfsensemon-agent").exists()
+        assert not (fallback_dir / "xsensemon-agent").exists()
         assert (fallback_dir / "agent.yaml").exists()
         for _ in range(10):
             if not _is_alive(fb_pid):

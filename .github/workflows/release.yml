@@ -122,8 +122,8 @@ jobs:
       - name: Upload agent binaries
         uses: actions/upload-artifact@v4
         with:
-          name: pfsensemon-agent-binaries
-          path: agent/dist/pfsensemon-agent-*
+          name: xsensemon-agent-binaries
+          path: agent/dist/xsensemon-agent-*
           if-no-files-found: error
 
   release:
@@ -140,7 +140,7 @@ jobs:
       - name: Download agent binaries
         uses: actions/download-artifact@v4
         with:
-          name: pfsensemon-agent-binaries
+          name: xsensemon-agent-binaries
           path: release-assets
 
       - name: Assemble and verify release assets
@@ -167,9 +167,9 @@ jobs:
           files: |
             release-assets/docker-compose.yml
             release-assets/dashboard-pfsense.json
-            release-assets/pfsensemon-agent-darwin-arm64
-            release-assets/pfsensemon-agent-darwin-amd64
-            release-assets/pfsensemon-agent-linux-amd64
-            release-assets/pfsensemon-agent-linux-arm64
-            release-assets/pfsensemon-agent-windows-amd64.exe
+            release-assets/xsensemon-agent-darwin-arm64
+            release-assets/xsensemon-agent-darwin-amd64
+            release-assets/xsensemon-agent-linux-amd64
+            release-assets/xsensemon-agent-linux-arm64
+            release-assets/xsensemon-agent-windows-amd64.exe
             release-assets/SHA256SUMS

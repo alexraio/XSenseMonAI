@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# PfsenseMon Endpoint Agent — QNAP NAS Native Static Binary Installer
+# XSenseMon Endpoint Agent — QNAP NAS Native Static Binary Installer
 set -euo pipefail
 
 BINARY_SRC=""
 VECTOR_URL="http://192.168.1.10:5142/v1/events"
 BEARER_TOKEN=""
 PRIVACY_PROFILE="balanced"
-BASE_DIR="/share/CACHEDEV1_DATA/.pfsensemon-agent"
-ENTWARE_INIT_DIR="${PFSENSEMON_ENTWARE_INIT_DIR:-/opt/etc/init.d}"
+BASE_DIR="/share/CACHEDEV1_DATA/.xsensemon-agent"
+ENTWARE_INIT_DIR="${XSENSEMON_ENTWARE_INIT_DIR:-${PFSENSEMON_ENTWARE_INIT_DIR:-/opt/etc/init.d}}"
 UNINSTALL=0
 
 usage() {
   cat <<EOF
-Usage: $0 --binary /path/to/pfsensemon-agent-linux-amd64 [options]
+Usage: $0 --binary /path/to/xsensemon-agent-linux-amd64 [options]
        $0 --uninstall [--dir PATH]
 
-Automatically installs /opt/etc/init.d/S99pfsensemon-agent when Entware
+Automatically installs /opt/etc/init.d/S99xsensemon-agent when Entware
 (rc.unslung) is detected, providing reboot auto-start and clean shutdown.
 
 Options:
@@ -42,11 +42,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-BIN_DST="${BASE_DIR}/pfsensemon-agent"
+BIN_DST="${BASE_DIR}/xsensemon-agent"
 CFG_PATH="${BASE_DIR}/agent.yaml"
 LOG_PATH="${BASE_DIR}/agent.log"
-PID_FILE="${BASE_DIR}/pfsensemon-agent.pid"
-ENTWARE_SVC="${ENTWARE_INIT_DIR}/S99pfsensemon-agent"
+PID_FILE="${BASE_DIR}/xsensemon-agent.pid"
+ENTWARE_SVC="${ENTWARE_INIT_DIR}/S99xsensemon-agent"
 
 stop_unmanaged_instance() {
   if [ -f "$PID_FILE" ]; then
@@ -103,7 +103,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
   fi
   stop_unmanaged_instance
   rm -f "$BIN_DST" "$PID_FILE"
-  echo "Uninstalled pfsensemon-agent binary and Entware init script (if present)."
+  echo "Uninstalled xsensemon-agent binary and Entware init script (if present)."
   echo "Preserved config and state under: ${BASE_DIR}"
   echo "To delete all data and config: rm -rf \"${BASE_DIR}\""
   exit 0
@@ -160,7 +160,7 @@ fi
 if [ -d "$ENTWARE_INIT_DIR" ] && [ -x "${ENTWARE_INIT_DIR}/rc.unslung" ]; then
   cat > "$ENTWARE_SVC" <<EOF
 #!/bin/sh
-# PfsenseMon Endpoint Agent — Entware init script (managed by install-native.sh)
+# XSenseMon Endpoint Agent — Entware init script (managed by install-native.sh)
 BIN="${BIN_DST}"
 CFG="${CFG_PATH}"
 LOG="${LOG_PATH}"
@@ -177,14 +177,14 @@ is_running() {
   kill -0 "$PID" 2>/dev/null || return 1
   if [ -r "/proc/${PID}/cmdline" ]; then
     CMDLINE="$(tr '\0' ' ' < "/proc/${PID}/cmdline" 2>/dev/null)"
-    echo "$CMDLINE" | grep -q "pfsensemon-agent" || return 1
+    echo "$CMDLINE" | grep -q "xsensemon-agent" || return 1
   fi
   return 0
 }
 
 start() {
   if is_running; then
-    echo "pfsensemon-agent is already running (PID ${PID})."
+    echo "xsensemon-agent is already running (PID ${PID})."
     return 0
   fi
   rm -f "$PID_FILE"
@@ -202,21 +202,21 @@ start() {
   sleep 1
   if ! kill -0 "$NEW_PID" 2>/dev/null; then
     rm -f "$PID_FILE"
-    echo "Error: pfsensemon-agent (PID ${NEW_PID}) exited immediately. Recent log (${LOG}):" >&2
+    echo "Error: xsensemon-agent (PID ${NEW_PID}) exited immediately. Recent log (${LOG}):" >&2
     tail -n 20 "$LOG" >&2 || true
     return 1
   fi
-  echo "Started pfsensemon-agent (PID ${NEW_PID})."
+  echo "Started xsensemon-agent (PID ${NEW_PID})."
   return 0
 }
 
 stop() {
   if ! is_running; then
     rm -f "$PID_FILE"
-    echo "pfsensemon-agent is not running."
+    echo "xsensemon-agent is not running."
     return 0
   fi
-  echo "Stopping pfsensemon-agent (PID ${PID})..."
+  echo "Stopping xsensemon-agent (PID ${PID})..."
   kill "$PID" 2>/dev/null || true
   i=0
   while [ "$i" -lt 8 ] && kill -0 "$PID" 2>/dev/null; do
@@ -224,20 +224,20 @@ stop() {
     i=$((i + 1))
   done
   if kill -0 "$PID" 2>/dev/null; then
-    echo "Force-killing pfsensemon-agent (PID ${PID})..."
+    echo "Force-killing xsensemon-agent (PID ${PID})..."
     kill -9 "$PID" 2>/dev/null || true
   fi
   rm -f "$PID_FILE"
-  echo "Stopped pfsensemon-agent."
+  echo "Stopped xsensemon-agent."
   return 0
 }
 
 status() {
   if is_running; then
-    echo "pfsensemon-agent is running (PID ${PID})."
+    echo "xsensemon-agent is running (PID ${PID})."
     return 0
   fi
-  echo "pfsensemon-agent is not running."
+  echo "xsensemon-agent is not running."
   return 3
 }
 
@@ -269,12 +269,12 @@ else
   sleep 1
   if ! kill -0 "$AGENT_PID" 2>/dev/null; then
     rm -f "$PID_FILE"
-    echo "Error: pfsensemon-agent (PID ${AGENT_PID}) exited immediately. Recent log (${LOG_PATH}):" >&2
+    echo "Error: xsensemon-agent (PID ${AGENT_PID}) exited immediately. Recent log (${LOG_PATH}):" >&2
     tail -n 20 "$LOG_PATH" >&2 || true
     exit 1
   fi
 
-  echo "Started pfsensemon-agent in background (PID ${AGENT_PID})."
+  echo "Started xsensemon-agent in background (PID ${AGENT_PID})."
   echo "Log file: ${LOG_PATH}"
   echo ""
   echo "Entware (${ENTWARE_INIT_DIR}/rc.unslung) was not detected."

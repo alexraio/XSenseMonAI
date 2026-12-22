@@ -1,3 +1,3 @@
-module github.com/alexraio/pfsensemon/agent
+module github.com/alexraio/xsensemon/agent
 
 go 1.22

@@ -3,7 +3,7 @@ package collectors
 import (
 	"testing"
 
-	"github.com/alexraio/pfsensemon/agent/internal/discovery"
+	"github.com/alexraio/xsensemon/agent/internal/discovery"
 )
 
 func TestParseAuthLogLineAcrossPlatforms(t *testing.T) {

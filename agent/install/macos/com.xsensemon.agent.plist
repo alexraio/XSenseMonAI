@@ -3,21 +3,21 @@
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.pfsensemon.agent</string>
+  <string>com.xsensemon.agent</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/usr/local/bin/pfsensemon-agent</string>
+    <string>/usr/local/bin/xsensemon-agent</string>
     <string>run</string>
     <string>--config</string>
-    <string>/etc/pfsensemon-agent/agent.yaml</string>
+    <string>/etc/xsensemon-agent/agent.yaml</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
   <true/>
   <key>StandardOutPath</key>
-  <string>/var/log/pfsensemon-agent.log</string>
+  <string>/var/log/xsensemon-agent.log</string>
   <key>StandardErrorPath</key>
-  <string>/var/log/pfsensemon-agent.err.log</string>
+  <string>/var/log/xsensemon-agent.err.log</string>
 </dict>
 </plist>
