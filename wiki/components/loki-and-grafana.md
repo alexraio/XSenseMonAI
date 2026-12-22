@@ -8,12 +8,14 @@ tags:
   - grafana
   - storage
   - dashboard
-timestamp: 2026-10-24T14:44:00Z
+timestamp: 2026-12-22T09:45:00Z
 ---
 
 # Grafana Loki & Dashboard Integration
 
-**PfsenseMon** runs `grafana/loki:3.0.0` (`pfsensemon-loki`) on port `TCP 3100` and connects as a Data Source to the user's **existing Grafana server**, avoiding duplicate Grafana deployments.
+**XSenseMon** runs `ghcr.io/alexraio/xsensemon-loki` (`xsensemon-loki`), a thin wrapper around `grafana/loki:3.0.0` ([`config/loki/Dockerfile`](../../config/loki/Dockerfile)) with `config/loki/loki-config.yaml` baked in, and connects as a Data Source to the user's **existing Grafana server**, avoiding duplicate Grafana deployments.
+
+By default, port `TCP 3100` binds to loopback only (`"${LOKI_BIND:-127.0.0.1}:${LOKI_HTTP_PORT:-3100}:3100"`). Because Loki runs with `auth_enabled: false`, setting `LOKI_BIND=0.0.0.0` for an external Grafana server exposes **unauthenticated** logs and should be restricted via firewall rules, VLAN isolation, or an authenticated reverse proxy. See the [Standalone Deployment Runbook](../runbooks/standalone-deployment.md#6-external-grafana-access-loki_bind) for details.
 
 ---
 
@@ -58,3 +60,4 @@ timestamp: 2026-10-24T14:44:00Z
 - [Cross-Platform Go Endpoint Agent](endpoint-agent.md)
 - [Python AI Analyzer & MiniMax Integration](ai-analyzer-minimax.md)
 - [XSenseMon Web UI & XSenseBot Assistant](web-ui-and-hot-reload.md)
+- [Standalone Docker Compose & Portainer Deployment Runbook](../runbooks/standalone-deployment.md)

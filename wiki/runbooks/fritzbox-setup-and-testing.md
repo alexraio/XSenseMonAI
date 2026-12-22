@@ -1,7 +1,7 @@
 ---
 type: Runbook
-title: AVM FRITZ!Box Configuration, Isolated Setup & E2E Testing Runbook
-description: Step-by-step operational guide for enabling TR-064 on FRITZ!OS, running setup.sh --router fritzbox (--isolated), probing live routers, synthetic E2E testing, and troubleshooting.
+title: AVM FRITZ!Box Configuration & E2E Testing Runbook
+description: Step-by-step operational guide for enabling TR-064 on FRITZ!OS, configuring router_source=fritzbox via the Web UI Setup Wizard, probing live routers, synthetic E2E testing, and troubleshooting.
 resource: setup.sh
 tags:
   - runbook
@@ -10,12 +10,12 @@ tags:
   - setup-wizard
   - testing
   - docker
-timestamp: 2026-12-10T20:50:00Z
+timestamp: 2026-12-22T09:30:00Z
 ---
 
-# AVM FRITZ!Box Configuration, Isolated Setup & E2E Testing Runbook
+# AVM FRITZ!Box Configuration & E2E Testing Runbook
 
-This runbook covers the complete setup of **AVM FRITZ!Box Standalone Mode** (`ROUTER_SOURCE=fritzbox`), both for fresh home deployments and for **isolated homelab testing** alongside a running `PfsenseMon` instance.
+This runbook covers the setup of **AVM FRITZ!Box Standalone Mode** (`router_source=fritzbox`) on the unified XSenseMon stack (`docker-compose.yml`). The legacy isolated Compose stack (`docker-compose.fritzbox.yml` / `.env.fritzbox.example` / `--isolated`) has been retired.
 
 ---
 
@@ -43,68 +43,49 @@ Unlike pfSense, stock FRITZ!OS does not export remote syslog. Instead, `fritzbox
 
 ---
 
-## 2. Guided Setup with `./setup.sh`
+## 2. Guided Setup via the Web UI Setup Wizard
 
-### Option A — Fresh Standalone FRITZ!Box Deployment (No pfSense)
-```bash
-./setup.sh --router fritzbox
-```
-The wizard guides you through:
-- FRITZ!Box IP (`192.168.178.1`), TR-064 TLS port (`49443`), username, password, and router label.
-- Automatic `FRITZBOX_INGEST_TOKEN` generation (`0600` `.env`).
-- LLM backend selection + live `/v1/models` discovery and Telegram `chat_id` auto-discovery.
-- Deployment via `docker compose --profile fritzbox up -d --build` and synthetic smoke testing.
+Start the unified stack with the thin launcher (or `docker compose up -d` directly):
 
-### Option B — Isolated Homelab Testing (Alongside Existing `PfsenseMon`)
-Use `--isolated` so the wizard writes `.env.fritzbox`, defaults ports to **Loki `3101`**, **Vector FRITZ!Box `5143`**, and **Endpoint `5144`**, and deploys [`docker-compose.fritzbox.yml`](../../docker-compose.fritzbox.yml) under Compose project `fritzboxmon` without touching any `pfsensemon-*` container:
 ```bash
-./setup.sh --router fritzbox --isolated
+# Standalone (prebuilt GHCR images):
+./setup.sh
+
+# Local development override (builds locally and mounts ./scripts):
+./setup.sh --dev
 ```
-If you want to generate `.env.fritzbox` first and inspect it before starting containers:
-```bash
-PFSENSEMON_ENV_ONLY=1 ./setup.sh --router fritzbox --isolated
-```
+
+Then open **`http://<DOCKER_HOST_IP>:8080`** (or **`https://<DOCKER_HOST_IP>:8443`**) and complete the Setup Wizard:
+- **Step 2 (Router & Network)**: Select **FRITZ!Box (TR-064)**, enter the FRITZ!Box IP (`192.168.178.1`), TR-064 TLS port (`49443`), username, password, and router label, and click **Test / Probe**.
+- **Steps 3–4 (AI Engine & Notifications)**: Auto-detect local or cloud LLM models and optionally configure Telegram / SMTP Email.
+- **Step 5 (Review, Apply & Smoke Test)**: Apply settings with zero-restart hot-reload (generates `FRITZBOX_INGEST_TOKEN`, updates Vector via `--watch-config`, and wakes `fritzbox-collector`).
 
 ---
 
 ## 3. Read-Only Live TR-064 Probe (`--probe`)
 
-Before starting the polling daemon, verify TR-064 connectivity and inspect discovered capabilities safely (no state is written and no password is printed):
+To verify TR-064 connectivity from the CLI without modifying state or printing credentials (using the dev override or running stack):
 
 ```bash
-# Isolated stack:
-docker compose -p fritzboxmon -f docker-compose.fritzbox.yml --env-file .env.fritzbox \
+docker compose -f docker-compose.yml -f docker-compose.dev.yml \
   run --rm fritzbox-collector --probe
-
-# Standard profile stack:
-docker compose --profile fritzbox run --rm fritzbox-collector --probe
 ```
 
 Expected JSON summary fields: `router_model`, `firmware_version`, `wan_status`, `has_public_ip`, `max_upstream_mbps`, `hosts_discovered`, `port_mappings_discovered`, `remote_access_enabled`, and `device_log_lines`.
-
-Then start the isolated stack:
-```bash
-docker compose -p fritzboxmon -f docker-compose.fritzbox.yml --env-file .env.fritzbox up -d --build
-```
 
 ---
 
 ## 4. Synthetic E2E Verification (Offline Smoke Test)
 
-Use [`scripts/simulate_fritzbox_events.py`](../../scripts/simulate_fritzbox_events.py) to inject baseline + attack scenarios (failed WebGUI login from `203.0.113.77`, new unknown ESP device on `192.168.178.144`, UPnP port `4444/tcp`, and sustained upload spike) into Vector `/v1/fritzbox`:
+In development mode (`docker-compose.dev.yml` mounts `./scripts:/app/scripts:ro` into `analyzer`), use [`scripts/simulate_fritzbox_events.py`](../../scripts/simulate_fritzbox_events.py) to inject baseline + attack scenarios (failed WebGUI login from `203.0.113.77`, new unknown ESP device on `192.168.178.144`, UPnP port `4444/tcp`, and sustained upload spike) into Vector `/v1/fritzbox`:
 
 ```bash
-# Isolated stack smoke test:
-./setup.sh --test-only --isolated
-
-# Or manually inside the isolated stack:
-FRITZ_TOKEN="$(grep '^FRITZBOX_INGEST_TOKEN=' .env.fritzbox | cut -d= -f2-)"
-docker compose -p fritzboxmon -f docker-compose.fritzbox.yml exec -T analyzer \
+docker compose -f docker-compose.yml -f docker-compose.dev.yml exec -T analyzer \
   python /app/scripts/simulate_fritzbox_events.py --url http://vector:5143/v1/fritzbox --token "$FRITZ_TOKEN" --scenario all
 
 sleep 4
 
-docker compose -p fritzboxmon -f docker-compose.fritzbox.yml exec -T analyzer \
+docker compose -f docker-compose.yml -f docker-compose.dev.yml exec -T analyzer \
   python -m src.main --router-source fritzbox --once --reset-dedup
 ```
 
@@ -112,7 +93,7 @@ docker compose -p fritzboxmon -f docker-compose.fritzbox.yml exec -T analyzer \
 
 ## 5. Grafana, XSenseBot & Known Suppression Rules
 
-1. **Grafana**: Add a Loki data source pointing to `http://<DOCKER_HOST_IP>:3101` (isolated) or `:3100` (standard) and import [`config/grafana/dashboard-fritzbox.json`](../../config/grafana/dashboard-fritzbox.json).
+1. **Grafana**: Add a Loki data source pointing to `http://127.0.0.1:3100` (or enable `LOKI_BIND=0.0.0.0` only on a trusted LAN) and import [`config/grafana/dashboard-fritzbox.json`](../../config/grafana/dashboard-fritzbox.json).
 2. **XSenseBot Web UI Assistant**: Open the floating XSenseBot widget in the Web UI (with `router_source=fritzbox`) to query FRITZ!Box summaries, devices, and exposure events interactively.
 3. **Zero-Token Suppression (`config/known_fritzbox_rules.json`)**:
    - Copy snippets suggested at the bottom of Telegram `[FritzBoxMon]` alerts into `config/known_fritzbox_rules.json` (see [`config/known_fritzbox_rules.example.json`](../../config/known_fritzbox_rules.example.json)).

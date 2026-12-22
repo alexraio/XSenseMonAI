@@ -1,6 +1,8 @@
+name: xsensemon
+
 services:
   loki:
-    image: grafana/loki:3.0.0
+    image: ghcr.io/alexraio/xsensemon-loki:${XSENSEMON_VERSION:-latest}
     container_name: xsensemon-loki
     restart: unless-stopped
     logging:
@@ -9,11 +11,9 @@ services:
         max-size: "10m"
         max-file: "3"
     ports:
-      - "${LOKI_HTTP_PORT:-3100}:3100"
+      - "${LOKI_BIND:-127.0.0.1}:${LOKI_HTTP_PORT:-3100}:3100"
     volumes:
-      - ./config/loki/loki-config.yaml:/etc/loki/local-config.yaml:ro
       - loki_data:/loki
-    command: -config.file=/etc/loki/local-config.yaml
     networks:
       - xsensemon_net
     healthcheck:
@@ -27,9 +27,7 @@ services:
       retries: 5
 
   web:
-    build:
-      context: .
-      dockerfile: web/Dockerfile
+    image: ghcr.io/alexraio/xsensemon-web:${XSENSEMON_VERSION:-latest}
     container_name: xsensemon-web
     restart: unless-stopped
     logging:
@@ -43,9 +41,6 @@ services:
     ports:
       - "${WEB_HTTP_PORT:-8080}:8080"
       - "${WEB_HTTPS_PORT:-8443}:8443"
-    env_file:
-      - path: .env
-        required: false
     environment:
       - LOKI_INTERNAL_URL=http://loki:3100
       - VECTOR_INTERNAL_URL=http://vector:8686
@@ -59,20 +54,12 @@ services:
       - WEB_INTERNAL_PORT=8081
       - INTERNAL_API_TOKEN_PATH=/app/internal_auth/token
       - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-}
-      - LEGACY_ANALYZER_STATE_DIR=/app/legacy_analyzer_state
-      - LEGACY_FRITZBOX_STATE_DIR=/app/legacy_fritzbox_state
-      - KNOWN_FLOWS_PATH=/app/config/known_flows.json
-      - KNOWN_ENDPOINT_RULES_PATH=/app/config/known_endpoint_rules.json
-      - KNOWN_FRITZBOX_RULES_PATH=/app/config/known_fritzbox_rules.json
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - app_data:/app/data
       - runtime_config:/app/runtime
       - internal_auth:/app/internal_auth
-      - analyzer_state:/app/legacy_analyzer_state:ro
-      - fritzbox_state:/app/legacy_fritzbox_state:ro
-      - ./config:/app/config
     networks:
       - xsensemon_net
     healthcheck:
@@ -122,9 +109,7 @@ services:
       - xsensemon_net
 
   analyzer:
-    build:
-      context: .
-      dockerfile: analyzer/Dockerfile
+    image: ghcr.io/alexraio/xsensemon-analyzer:${XSENSEMON_VERSION:-latest}
     container_name: xsensemon-analyzer
     restart: unless-stopped
     logging:
@@ -137,9 +122,6 @@ services:
         condition: service_healthy
       web:
         condition: service_healthy
-    env_file:
-      - path: .env
-        required: false
     environment:
       - LOKI_INTERNAL_URL=http://loki:3100
       - RUNTIME_API_URL=http://web:8081
@@ -149,16 +131,11 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - internal_auth:/app/internal_auth:ro
-      - ./analyzer/src:/app/src:ro
-      - ./shared/runtime_store:/app/shared/runtime_store:ro
-      - ./scripts:/app/scripts:ro
     networks:
       - xsensemon_net
 
   fritzbox-collector:
-    build:
-      context: .
-      dockerfile: fritzbox-collector/Dockerfile
+    image: ghcr.io/alexraio/xsensemon-fritzbox-collector:${XSENSEMON_VERSION:-latest}
     container_name: xsensemon-fritzbox-collector
     restart: unless-stopped
     logging:
@@ -171,9 +148,6 @@ services:
         condition: service_started
       web:
         condition: service_healthy
-    env_file:
-      - path: .env
-        required: false
     environment:
       - RUNTIME_API_URL=http://web:8081
       - INTERNAL_API_TOKEN_PATH=/app/internal_auth/token
@@ -181,15 +155,12 @@ services:
       - VECTOR_FRITZBOX_URL=http://vector:5143/v1/fritzbox
     volumes:
       - internal_auth:/app/internal_auth:ro
-      - ./shared/runtime_store:/app/shared/runtime_store:ro
     networks:
       - xsensemon_net
 
 volumes:
   loki_data:
   vector_data:
-  analyzer_state:
-  fritzbox_state:
   app_data:
   runtime_config:
   internal_auth:

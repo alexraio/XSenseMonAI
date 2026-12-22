@@ -536,4 +536,61 @@ Every endpoint event shipped to Vector `POST /v1/events` (gzipped JSON array or 
 - **Conditional Polyfills (`web/frontend/src/lib/webPlatformPolyfills.ts`)**: Feature-detects `HTMLElement.prototype.popover`, `HTMLButtonElement.prototype.commandForElement`, `HTMLButtonElement.prototype.interestForElement`, and `CSS.supports('anchor-name: --a')` at startup, dynamically importing `@oddbird/popover-polyfill`, `invokers-polyfill`, `interestfor`, and `@oddbird/css-anchor-positioning` only when native browser support is missing (plus a `beforetoggle` `hint -> auto` guard for Safari).
 - **Coverage**: Wired across `AppShell.tsx`, `DashboardPage.tsx`, `NetworkPage.tsx`, `ReportsPage.tsx`, `RulesPage.tsx`, `SettingsPage.tsx`, and `WizardPage.tsx` without adding a global hide-tooltips toggle (YAGNI).
 
+---
+
+## 19. Standalone Docker Compose Distribution (`feature/standalone-compose-distribution`)
+
+### 19.1 Context & Problem
+Following the Web UI + Setup Wizard, SQLite Single-Writer architecture, and Vector `--watch-config` hot-reload milestones, the runtime stack no longer requires `.env` or `setup.sh` to bootstrap. However, `docker-compose.yml` still depends on the full cloned repository because:
+- `web`, `analyzer`, and `fritzbox-collector` use local `build:` blocks instead of prebuilt container images.
+- `loki` bind-mounts `./config/loki/loki-config.yaml`.
+- Development bind-mounts (`./config`, `./analyzer/src`, `./shared/runtime_store`, `./scripts`), legacy migration volumes (`analyzer_state`, `fritzbox_state`), and `env_file` entries remain in the primary Compose file.
+- `docker-compose.fritzbox.yml` has a broken `build.context` (`./analyzer` while Dockerfiles copy `shared/` from the repo root) and reflects the pre-Single-Writer file-based architecture.
+
+The goal is a truly standalone, single-file `docker-compose.yml` deployment (download one file or paste into Portainer, run `docker compose up -d`, complete the Web UI Setup Wizard).
+
+### 19.2 Locked Decisions (`/grill-me`, D1–D12)
+
+| ID | Area | Decision |
+| :--- | :--- | :--- |
+| **D1** | Container Registry | Public **GHCR** (`ghcr.io/alexraio/xsensemon-{web,analyzer,fritzbox-collector,loki}`) for repository `github.com/alexraio/XSenseMonAI`. Published via GitHub Actions using `GITHUB_TOKEN`. |
+| **D2** | Supported Targets & Loki Config | Multi-arch builds (`linux/amd64`, `linux/arm64`) for Linux x86_64, Raspberry Pi / ARM64 Linux, Portainer, and Apple Silicon Mac (testing). Avoid Compose `configs: content:` and `env_file: path/required` syntax in standalone for Portainer compatibility; wrap Loki in a tiny `xsensemon-loki` image embedding `config/loki/loki-config.yaml`. |
+| **D3** | Compose File Layout | `docker-compose.yml` becomes the standalone file (only `image:`, zero local bind-mounts). Add `docker-compose.dev.yml` override with `build:`, code bind-mounts, and `env_file`. Dev command: `docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build` (or `COMPOSE_FILE=docker-compose.yml:docker-compose.dev.yml` in local `.env`). |
+| **D4** | Environment Variables | Remove `env_file:` from standalone `docker-compose.yml`. Keep only `${VAR:-default}` interpolation for host ports, `XSENSEMON_VERSION`, and optional overrides. Authoritative runtime configuration lives in SQLite via Setup Wizard / `.xsb` backup (verified: `analyzer/src/main.py` loads `AppConfig.from_runtime_settings` whenever `RUNTIME_API_URL` is set). |
+| **D5** | Versioning & Release Trigger | Git semver tags `vX.Y.Z` trigger publication of all 4 custom images in lockstep with tags `X.Y.Z`, `X.Y`, and `latest` (explicitly NOT `{{major}}`, which would emit `0` for `0.x` releases). No image publication on pushes to `main`. Repo `docker-compose.yml` defaults to `${XSENSEMON_VERSION:-latest}`; each GitHub Release attaches a version-pinned `docker-compose.yml` (`${XSENSEMON_VERSION:-X.Y.Z}`). |
+| **D6** | Isolated FRITZ!Box Stack | Deprecate and remove `docker-compose.fritzbox.yml`, `.env.fritzbox.example`, the `--isolated` path in `setup.sh`, and its CI validation step. The main stack already supports `router_source=fritzbox` via the Web UI Setup Wizard. Standalone file-fallback Python code used by CLIs stays untouched (out of scope). |
+| **D7** | `setup.sh` Lifecycle | Shrink `setup.sh` to a thin ~100-line helper: verify Docker/Compose v2, run `pull` + `up -d`, wait for `/api/health`, print the Wizard URL; support `--dev` (adds `docker-compose.dev.yml` and `--build`). Remove interactive `.env` generation, `--router`, `--isolated`, `--probe`, and `/app/scripts` smoke test orchestration (Wizard Step 5 owns the built-in smoke test; simulation scripts remain available via `./scripts` mount in dev override). |
+| **D8** | Non-Container Release Assets | Same release workflow attaches 5 static `pfsensemon-agent` binaries from `agent/build.sh` (`darwin/arm64`, `darwin/amd64`, `linux/amd64`, `linux/arm64`, `windows/amd64`), `SHA256SUMS`, `config/grafana/dashboard-pfsense.json`, and the version-pinned `docker-compose.yml`. |
+| **D9** | Supply-Chain Security | Enable `sbom: true` and `provenance: mode=max` in `docker/build-push-action`. Run **Trivy** (`severity: CRITICAL`, `ignore-unfixed: true`, `exit-code: 1`) as a release gate on built images. Defer keyless `cosign` signing. |
+| **D10** | Compose Project Name & Volume Migration | Pin `name: xsensemon` at top level of `docker-compose.yml` so managed volumes are consistently `xsensemon_*` regardless of folder or Portainer stack name. Existing `pfsensemon_*` installations migrate strictly via `.xsb` Export → Restore (accepted trade-off: Loki history and Vector state are not migrated). |
+| **D11** | Loki Port Exposure | Bind Loki to loopback by default: `"${LOKI_BIND:-127.0.0.1}:${LOKI_HTTP_PORT:-3100}:3100"`. Document that Loki runs with `auth_enabled: false` and setting `LOKI_BIND=0.0.0.0` (for external Grafana) exposes unauthenticated firewall/endpoint logs on the LAN. |
+| **D12** | Initial Release Version | First public release tag will be `v0.1.0` (SemVer `0.x`, acknowledging ongoing schema/API evolution). |
+
+### 19.3 Target Standalone Topology
+- **Custom GHCR Images (lockstep version)**:
+  - `ghcr.io/alexraio/xsensemon-loki:${XSENSEMON_VERSION:-latest}` (wraps `grafana/loki:3.0.0` + baked `loki-config.yaml`).
+  - `ghcr.io/alexraio/xsensemon-web:${XSENSEMON_VERSION:-latest}` (frontend builder uses `FROM --platform=$BUILDPLATFORM node:22-alpine` to avoid QEMU overhead).
+  - `ghcr.io/alexraio/xsensemon-analyzer:${XSENSEMON_VERSION:-latest}`.
+  - `ghcr.io/alexraio/xsensemon-fritzbox-collector:${XSENSEMON_VERSION:-latest}`.
+- **Upstream Image**:
+  - `timberio/vector:0.39.0-alpine` (reads generated `/etc/vector/runtime/vector.yaml` via `--watch-config` from `runtime_config` volume).
+- **Managed Docker Volumes (5 total, prefixed `xsensemon_`)**:
+  - `loki_data`, `vector_data`, `app_data`, `runtime_config`, `internal_auth`.
+  - Legacy `analyzer_state` and `fritzbox_state` volumes and `LEGACY_*_STATE_DIR` env vars are removed from standalone.
+- **No Host Bind-Mounts & No `env_file:`**: All configuration occurs via the Web UI Setup Wizard or `.xsb` encrypted restore.
+
+### 19.4 Out of Scope / Deferred
+- Keyless `cosign` image signing and client-side signature verification docs.
+- Offline air-gapped `.tar.gz` (`docker save`) image bundle assets.
+- Removal of file-based CLI fallback paths inside `analyzer/` and `fritzbox-collector/`.
+- Server-assisted endpoint agent enrollment (backlog item 1).
+- Pre-release `edge` image tags on `main` pushes.
+
+### 19.5 Migration Notes & Manual Post-Release Steps
+- **Migrating an existing `pfsensemon_*` deployment**: Export an encrypted `.xsb` backup from the Web UI before switching; deploy standalone `name: xsensemon`; restore via the bootstrap DR flow. Historical Loki logs and Vector checkpoints are not transferred; keep the old `pfsensemon_*` volumes for several days before deleting them.
+- **First-time GHCR visibility**: GHCR defaults newly pushed packages to **Private**. After the first `v0.1.0` tag push, the repository owner must manually switch visibility to **Public** and link all 4 packages (`xsensemon-web`, `xsensemon-analyzer`, `xsensemon-fritzbox-collector`, `xsensemon-loki`) to `alexraio/XSenseMonAI` in GitHub Package settings.
+- **Explicit confirmation gates**: Creating/pushing `v0.1.0`, any `git push`, and stopping the currently running local `pfsensemon` stack during verification require explicit user confirmation.
+- **Implementation plan**: Detailed phased plan (Slices S1–S5) tracked in [`docs/plans/standalone-compose-distribution.md`](docs/plans/standalone-compose-distribution.md).
+
+
 

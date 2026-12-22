@@ -6,6 +6,7 @@ on:
   pull_request:
     branches: ["main", "master"]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -85,13 +86,12 @@ jobs:
             timberio/vector:0.39.0-alpine \
             validate --no-environment /etc/vector/vector.yaml
 
-      - name: Validate docker-compose.yml (zero-config & with .env) and build images
+      - name: Validate standalone & dev docker-compose and build images
         run: |
           docker compose config -q
           cp .env.example .env
-          docker compose config -q
-          docker compose -f docker-compose.fritzbox.yml --env-file .env.fritzbox.example config -q
-          docker compose build analyzer fritzbox-collector web
+          docker compose -f docker-compose.yml -f docker-compose.dev.yml config -q
+          docker compose -f docker-compose.yml -f docker-compose.dev.yml build
 
       - name: Validate QNAP Endpoint Agent Container Build
         run: docker build -f agent/Dockerfile.qnap agent

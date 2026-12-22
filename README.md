@@ -16,7 +16,7 @@ Home and lab firewalls generate thousands of `filterlog` lines and automated Int
 - [Architecture](#architecture)
 - [Quick-Start (Web UI)](#quick-start-web-ui)
   - [Prerequisites](#prerequisites)
-  - [1. Clone and Start the Stack](#1-clone-and-start-the-stack)
+  - [1. Download and Start the Stack](#1-download-and-start-the-stack)
   - [2. Complete the Guided Setup Wizard](#2-complete-the-guided-setup-wizard)
   - [3. Forward pfSense or OPNsense Syslog](#3-forward-pfsense-or-opnsense-syslog)
 - [Optional Modules and Integrations](#optional-modules-and-integrations)
@@ -72,14 +72,16 @@ flowchart LR
 - An AI backend: local (**LM Studio** v0.3+ or **Ollama**) or cloud (**MiniMax**, **Anthropic**, **OpenRouter**, or **OpenAI**).
 - *(Optional)* A **Telegram Bot Token** (`@BotFather`) or **SMTP server** for external notifications—all reports are always accessible in the Web UI.
 
-### 1. Clone and Start the Stack
+### 1. Download and Start the Stack
 
-No `.env` file is required. Clone the repository and launch all services:
+No repository clone, `.env` file, or host bind-mount is required. Download the standalone [`docker-compose.yml`](docker-compose.yml) (multi-arch `linux/amd64` + `linux/arm64` GHCR images) and start all services:
 
 ```bash
-git clone https://github.com/alexraio/XSenseMonAI.git && cd XSenseMonAI
+curl -fsSLO https://raw.githubusercontent.com/alexraio/XSenseMonAI/main/docker-compose.yml
 docker compose up -d
 ```
+
+For **version-pinned GitHub Releases**, **Portainer** stacks, **upgrade/rollback** commands (`XSENSEMON_VERSION`), and **`.xsb` migration from legacy `pfsensemon_*` volumes**, see the [Standalone Deployment Runbook](wiki/runbooks/standalone-deployment.md).
 
 ### 2. Complete the Guided Setup Wizard
 
@@ -98,20 +100,23 @@ Open **`http://<DOCKER_HOST_IP>:8080`** (or **`https://<DOCKER_HOST_IP>:8443`** 
 3. Check **Firewall Events**, **DHCP service events** *(recommended for dynamic `Hostname ↔ MAC ↔ IP` tracking)*, **System Events / General**, **SSH Daemon / Authentication**, and **VPN Events**, then click **Save**.
 
 <details>
-<summary>Alternative: Interactive CLI Wizard (<code>./setup.sh</code>) &amp; Manual <code>.env</code> Configuration</summary>
+<summary>Alternative: Thin Launcher (<code>./setup.sh</code>) &amp; Local Development Override</summary>
 
-If you prefer terminal provisioning or headless automation (`bash`, `curl`, and `docker compose` only):
+For a quick helper that verifies Docker Compose v2, starts the stack, waits for `/api/health`, and prints the Setup Wizard URL:
 
 ```bash
-./setup.sh                         # Interactive pfSense / FRITZ!Box wizard + E2E smoke test
-./setup.sh --router fritzbox       # Configure AVM FRITZ!Box Standalone (.env + --profile fritzbox)
-./setup.sh --router fritzbox --isolated # Isolated FRITZ!Box stack (.env.fritzbox, ports 3101/5143/5144)
-./setup.sh --check                 # Pre-flight checks & existing .env validation
-./setup.sh --test-only             # Run synthetic E2E smoke test against the running stack
-./setup.sh --non-interactive       # Generate .env from environment variables/defaults
+./setup.sh                         # Pull published GHCR images and start standalone stack
+./setup.sh --no-pull               # Start standalone stack without pulling images
+./setup.sh --dev                   # Build and run locally with docker-compose.dev.yml override
 ```
 
-For manual variable overrides, inspect [`.env.example`](.env.example) or follow the step-by-step runbook in [`wiki/runbooks/pfsense-and-e2e-testing.md`](wiki/runbooks/pfsense-and-e2e-testing.md).
+You can also run the dev override directly:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+```
+
+All router (`pfSense` / `OPNsense` / `FRITZ!Box`), AI engine, and notification settings are configured through the Web UI Setup Wizard. For manual port/version overrides, see [`.env.example`](.env.example).
 
 </details>
 
@@ -121,7 +126,7 @@ For manual variable overrides, inspect [`.env.example`](.env.example) or follow 
 
 - **AVM FRITZ!Box Standalone (`ROUTER_SOURCE=fritzbox`)**: Polls official FRITZ!OS TR-064 APIs (`49443`/`49000`) for multi-language event logs (`DE`/`IT`/`EN`), unknown device joins, port-forwarding/UPnP/DMZ exposure diffs, and sustained upload spikes—without modifying FRITZ!OS. See [`wiki/runbooks/fritzbox-setup-and-testing.md`](wiki/runbooks/fritzbox-setup-and-testing.md) and [`wiki/components/fritzbox-monitoring.md`](wiki/components/fritzbox-monitoring.md).
 - **Cross-Platform Endpoint Auditing Agent (`agent/`)**: Pure-Go (`CGO_ENABLED=0`) static binary for **macOS**, **Linux**, **Windows**, and **QNAP NAS** with `balanced`/`minimal` privacy profiles and circular disk buffering. Generate tokens and copy per-OS install commands directly from Web UI **`/network`** to unlock Zero-Token firewall↔process attribution. See [`agent/README.md`](agent/README.md).
-- **Existing Grafana Server (Optional)**: Add Loki (`http://<DOCKER_HOST_IP>:3100`) as a Grafana Data Source and import [`config/grafana/dashboard-pfsense.json`](config/grafana/dashboard-pfsense.json), [`config/grafana/dashboard-fritzbox.json`](config/grafana/dashboard-fritzbox.json), or [`config/grafana/dashboard-endpoints.json`](config/grafana/dashboard-endpoints.json). See [`wiki/components/loki-and-grafana.md`](wiki/components/loki-and-grafana.md).
+- **Existing Grafana Server (Optional)**: By default, Loki binds to host loopback only (`127.0.0.1:3100`). For a same-host Grafana server, add `http://127.0.0.1:3100` as a Data Source; for a remote Grafana server, set `LOKI_BIND=0.0.0.0` (*warning: Loki runs with `auth_enabled: false` — restrict port `3100` via firewall/VLAN or an authenticated reverse proxy*; see [`wiki/runbooks/standalone-deployment.md`](wiki/runbooks/standalone-deployment.md#6-external-grafana-access-loki_bind)). Import [`config/grafana/dashboard-pfsense.json`](config/grafana/dashboard-pfsense.json), [`config/grafana/dashboard-fritzbox.json`](config/grafana/dashboard-fritzbox.json), or [`config/grafana/dashboard-endpoints.json`](config/grafana/dashboard-endpoints.json). See [`wiki/components/loki-and-grafana.md`](wiki/components/loki-and-grafana.md).
 
 ---
 
@@ -169,7 +174,7 @@ cd web/frontend && npm run typecheck && npm run test && npm run build
 cd agent && CGO_ENABLED=0 go vet ./... && CGO_ENABLED=0 go test ./...
 ```
 
-GitHub Actions (`.github/workflows/ci.yml`) runs `ruff`, `pyright`, `pytest`, frontend `typecheck`/`test`/`build`, Vector VRL validation (`timberio/vector:0.39.0-alpine`), Docker image builds (including the QNAP endpoint agent container), and Go Endpoint Agent `vet`/`test`/5-target static cross-compilation on every push and pull request. Architectural history, component specs, and operational runbooks are maintained in the repository's Karpathy/OKF Knowledge Base under [`wiki/index.md`](wiki/index.md).
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs `ruff`, `pyright`, `pytest`, frontend `typecheck`/`test`/`build`, Vector VRL validation (`timberio/vector:0.39.0-alpine`), standalone/dev Compose validation, Docker image builds (including the QNAP endpoint agent container), and Go Endpoint Agent `vet`/`test`/5-target static cross-compilation on every push and pull request. Tag pushes (`v*.*.*`) trigger [`.github/workflows/release.yml`](.github/workflows/release.yml) to reuse CI checks, scan with Trivy (`CRITICAL` gate), publish multi-arch GHCR images with SBOM/provenance, and attach version-pinned `docker-compose.yml`, `dashboard-pfsense.json`, 5 `pfsensemon-agent` binaries, and `SHA256SUMS` to the GitHub Release. Architectural history, component specs, and operational runbooks are maintained in the repository's Karpathy/OKF Knowledge Base under [`wiki/index.md`](wiki/index.md).
 
 ## License
 

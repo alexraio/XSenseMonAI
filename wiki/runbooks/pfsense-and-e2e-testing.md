@@ -1,7 +1,7 @@
 ---
 type: Runbook
 title: Quick-Start Wizard, pfSense Configuration & E2E Testing Runbook
-description: Operational procedures for the interactive setup.sh onboarding wizard, pfSense Syslog configuration, synthetic smoke tests, and uv/pytest verification.
+description: Operational procedures for the thin setup.sh launcher, Web UI Setup Wizard smoke tests, pfSense Syslog configuration, and uv/pytest verification.
 resource: setup.sh
 tags:
   - runbook
@@ -10,24 +10,24 @@ tags:
   - testing
   - uv
   - docker
-timestamp: 2026-10-25T12:12:00Z
+timestamp: 2026-12-22T09:30:00Z
 ---
 
 # Quick-Start Wizard, pfSense Configuration & E2E Testing Runbook
 
-## 0. Interactive Quick-Start & Onboarding Wizard (`./setup.sh`)
+## 0. Thin Launcher (`./setup.sh`) & Web UI Setup Wizard
 
-Run [`setup.sh`](../../setup.sh) from the project root to perform automated pre-flight checks, interactive `.env` generation (`0600` permissions, live `/v1/models` and Telegram `/getUpdates` auto-discovery), Docker Compose startup, and two-speed E2E smoke testing:
+Run [`setup.sh`](../../setup.sh) from the project root to verify Docker Compose v2, pull or build images, wait for `/api/health`, and print the Web UI Setup Wizard URL. Configuration and built-in pipeline smoke testing live inside the Web UI Setup Wizard (Step 5):
 
 ```bash
-# Interactive full onboarding flow
+# Start standalone stack (pulls published GHCR images)
 ./setup.sh
 
-# Non-destructive pre-flight & .env validation only
-./setup.sh --check
+# Start standalone stack without pulling images
+./setup.sh --no-pull
 
-# Run interactive E2E smoke test (Fast ~10s or Full ~65s) on active containers
-./setup.sh --test-only
+# Start local development stack (uses docker-compose.dev.yml with --build)
+./setup.sh --dev
 ```
 
 ---
