@@ -17,14 +17,11 @@ services:
     networks:
       - xsensemon_net
     healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "wget --no-verbose --tries=1 --spider http://localhost:3100/ready || exit 1",
-        ]
+      test: ["CMD", "/usr/local/bin/healthcheck"]
       interval: 15s
       timeout: 5s
       retries: 5
+      start_period: 20s
 
   web:
     image: ghcr.io/alexraio/xsensemon-web:${XSENSEMON_VERSION:-latest}

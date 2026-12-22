@@ -292,3 +292,12 @@ This file is the rolling chronological log (`log.md`) defined by the [LLM Wiki P
   - **Build, Container & OS Installers**: Updated [`agent/build.sh`](../agent/build.sh), [`agent/Dockerfile.qnap`](../agent/Dockerfile.qnap), [`agent/agent.example.yaml`](../agent/agent.example.yaml), [`agent/README.md`](../agent/README.md), and all 4 OS installers (`com.xsensemon.agent.plist`, `xsensemon-agent.service`, `S99xsensemon-agent` with `XSENSEMON_ENTWARE_INIT_DIR` fallback, `docker-compose.qnap.yml`, and Windows `XSenseMonAgent` Scheduled Task).
   - **CI/Release, App, Tests & Wiki**: Updated [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), [`.github/workflows/release.yml`](../.github/workflows/release.yml), analyzer/backend/frontend copy & snippets, tests, [`README.md`](../README.md), and OKF wiki pages.
 - Note for existing `v0.1.0` endpoint hosts: uninstall the old `pfsensemon-agent` service and reinstall `xsensemon-agent` (`v0.1.1+`); historical Loki logs remain untouched.
+
+---
+
+## [2026-12-22] fix | Distroless Loki Static Healthcheck Binary (`fix/loki-distroless-healthcheck`)
+
+- Fixed `xsensemon-loki` staying permanently `unhealthy` after upgrading to the distroless `grafana/loki:3.6.24` image (which has no `/bin/sh` or `wget`), blocking `web`, `vector`, `analyzer`, and `fritzbox-collector` startup:
+  - **Static Go Healthcheck ([`config/loki/healthcheck.go`](../config/loki/healthcheck.go), [`config/loki/Dockerfile`](../config/loki/Dockerfile))**: Added a two-stage build using `golang:1.26-alpine` (`CGO_ENABLED=0`, cross-compiled with `TARGETOS`/`TARGETARCH`, `-trimpath -ldflags="-s -w"`) producing `/usr/local/bin/healthcheck` inside the distroless `grafana/loki:3.6.24` image to probe `http://127.0.0.1:3100/ready` (3s timeout, HTTP 200 required).
+  - **Compose & Tests ([`docker-compose.yml`](../docker-compose.yml), [`tests/test_single_writer_and_state.py`](../tests/test_single_writer_and_state.py))**: Switched `services.loki.healthcheck` from `CMD-SHELL` + `wget` to `["CMD", "/usr/local/bin/healthcheck"]` with `start_period: 20s`, and added invariant assertions preventing `wget` regression.
+  - **Wiki ([`wiki/components/loki-and-grafana.md`](components/loki-and-grafana.md))**: Documented the baked static healthcheck binary.

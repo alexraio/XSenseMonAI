@@ -585,8 +585,11 @@ def test_docker_compose_standalone_and_dev_split_invariants() -> None:
 
     # Dockerfile invariants
     assert "FROM grafana/loki:3.6.24" in loki_dockerfile
+    assert "COPY --from=healthcheck-builder /healthcheck /usr/local/bin/healthcheck" in loki_dockerfile
     assert "COPY loki-config.yaml /etc/loki/local-config.yaml" in loki_dockerfile
     assert "FROM --platform=$BUILDPLATFORM node:22-alpine AS frontend-builder" in web_dockerfile
+    assert '"/usr/local/bin/healthcheck"' in standalone
+    assert "wget" not in standalone
 
 
 def test_release_workflow_invariants() -> None:
